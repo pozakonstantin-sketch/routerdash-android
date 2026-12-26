@@ -30,7 +30,7 @@ class RouterDataParsingTest {
         assertEquals(
             "VPN_PROCESSES\ntailscaled\nTAILSCALE_STATUS\n100.64.0.1\nTAILSCALE_IP\n100.64.0.1\n" +
                 "SING_BOX_VERSION\nsing-box version 1.0\nTUNNEL_INTERFACES\ntailscale0\n" +
-                "VPN_PROCESS_STATS\nPID %CPU COMMAND\n10 1.0 tailscaled\nROUTES\n100.64.0.0/10\nVPN_LOGS\n",
+                "VPN_PROCESS_STATS\nPID %CPU COMMAND\n10 1.0 tailscaled\nROUTES\n100.64.0.0/10\nVPN_LOGS\nDec 26 tailscaled: peer connected",
             formatVpnDiagnostics(
                 processes = "tailscaled",
                 tailscaleStatus = "100.64.0.1",
@@ -39,7 +39,7 @@ class RouterDataParsingTest {
                 tunnelInterfaces = "tailscale0",
                 processStats = "PID %CPU COMMAND\n10 1.0 tailscaled",
                 routes = "100.64.0.0/10",
-                logs = ""
+                logs = "Dec 26 tailscaled: peer connected"
             )
         )
     }
