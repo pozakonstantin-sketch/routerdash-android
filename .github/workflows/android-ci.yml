@@ -95,7 +95,8 @@ jobs:
 
   emulator-smoke-test:
     name: Android Emulator instrumentation test
-    runs-on: ubuntu-latest
+    # macOS provides native hypervisor acceleration; hosted Linux runners do not expose KVM.
+    runs-on: macos-14
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -121,10 +122,9 @@ jobs:
         with:
           api-level: 35
           target: google_apis
-          arch: arm64-v8a
+          arch: x86_64
           profile: pixel_2
           emulator-boot-timeout: 600
-          disable-linux-hw-accel: true
           disable-animations: true
           script: gradle --no-daemon connectedDebugAndroidTest
 
