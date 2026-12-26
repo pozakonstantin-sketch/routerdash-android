@@ -95,9 +95,7 @@ jobs:
 
   emulator-smoke-test:
     name: Android Emulator instrumentation test
-    # GitHub Linux runners in this workflow do not grant the runner user KVM access.
-    # macOS runners provide native virtualization for the ARM64 Android emulator.
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -126,7 +124,7 @@ jobs:
           arch: arm64-v8a
           profile: pixel_2
           emulator-boot-timeout: 600
-          disable-linux-hw-accel: false
+          disable-linux-hw-accel: true
           disable-animations: true
           script: gradle --no-daemon connectedDebugAndroidTest
 
