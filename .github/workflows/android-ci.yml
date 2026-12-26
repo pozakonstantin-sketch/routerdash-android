@@ -95,8 +95,10 @@ jobs:
 
   emulator-smoke-test:
     name: Android Emulator instrumentation test
-    # Use x86_64 software emulation: the macOS runner was repeatedly cancelled before allocation.
+    # TCG is required because the runner explicitly disables KVM acceleration.
     runs-on: ubuntu-latest
+    env:
+      ANDROID_I_WANT_MY_TCG: "yes"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
