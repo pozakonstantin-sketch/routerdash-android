@@ -260,12 +260,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             storage = runCatching { parseDfOutput(client.execReadOnly("df", listOf("-kP"))) }.getOrNull()
                                 ?.takeIf { it.length() > 0 }
                                 ?: runCatching { sshSession?.execReadOnly("df -kP")?.let(::parseDfOutput) }.getOrNull(),
-                            vpnStatus = runCatching {
-                                client.execReadOnly("sh", listOf("-c",
-                                    "echo VPN_PROCESSES; ps | grep -E \"tailscale|sing-box|xray|openvpn|wireguard\" | grep -v grep; " +
-                                    "echo TUNNEL_INTERFACES; ip -o addr 2>/dev/null | grep -E \"tailscale|tun|wg|sing\" || true"))
-                            }.getOrNull()?.takeIf { it.isNotBlank() }
-                                ?: readVpnDiagnostics(sshSession)
+                            vpnStatus = readVpnDiagnostics(client, sshSession)
                         )
                         Screen.NETWORK -> {
                             val ifaceDump = client.call("network.interface", "dump")
@@ -433,13 +428,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             }
                             snapshot.copy(firewallRules = firewallText)
                         }
-                        Screen.VPN -> {
-                            val rpcVpn = runCatching { client.execReadOnly("sh", listOf("-c",
-                                "echo VPN_PROCESSES; ps | grep -E \"tailscale|sing-box|xray|openvpn|wireguard\" | grep -v grep; " +
-                                "echo TUNNEL_INTERFACES; ip -o addr 2>/dev/null | grep -E \"tailscale|tun|wg|sing\" || true")) }
-                                .getOrNull()?.takeIf { it.isNotBlank() }
-                            snapshot.copy(vpnStatus = rpcVpn ?: readVpnDiagnostics(sshSession))
-                        }
+                        Screen.VPN -> snapshot.copy(vpnStatus = readVpnDiagnostics(client, sshSession))
                         Screen.SERVICES, Screen.PROCESSES -> {
                             // /etc/init.d is the authoritative inventory; ubus supplies runtime state.
                             val serviceFailures = mutableListOf<String>()
@@ -1660,7 +1649,7 @@ private fun processUsage(output: String?, service: String): Pair<String, String>
     if (output.isNullOrBlank()) return null
     val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
     val topLines = sections.first().lines()
-    val header = topLines.firstOrNull { it.contains("PID") && it.contains("%CPU") }
+    val header = topLines.firstOrNull { it.contains("PID") && (it.contains("%CPU") || it.contains("CPU%")) }
     var cpuValue = "—"
     if (header != null) {
         val columns = header.trim().split(Regex("\\s+"))
@@ -1972,8 +1961,10 @@ private fun extractTopProcessRows(top: String): List<String> {
     val lines = top.lines()
     val headerIndex = lines.indexOfFirst { line ->
         val normalized = line.uppercase()
-        normalized.contains("PID") && (normalized.contains("%CPU") || normalized.contains("CPU%") ||
-            normalized.contains("%VSZ") || normalized.contains("COMMAND"))
+        val hasCpu = normalized.contains("%CPU") || normalized.contains("CPU%")
+        val hasMemory = normalized.contains("%VSZ") || normalized.contains("%MEM") ||
+            normalized.contains("RSS") || normalized.contains("RES")
+        normalized.contains("PID") && hasCpu && hasMemory
     }
     if (headerIndex < 0) return emptyList()
     return lines.drop(headerIndex + 1).filter { it.trim().matches(Regex("^\\d+\\s+.*")) }
@@ -2832,30 +2823,70 @@ private fun readRouterTemperature(api: RouterApi, ssh: SshTerminal?): Double? {
     return null
 }
 
-private fun readVpnDiagnostics(ssh: SshTerminal?): String {
-    if (ssh == null) return "Нет данных VPN: подключи SSH в разделе «SSH-терминал»."
-    fun read(command: String): String = runCatching { ssh.execReadOnly(command).trim() }.getOrDefault("")
-    val processes = read("ps").lineSequence()
-        .filter { Regex("tailscaled|sing-box|xray|openvpn|wireguard").containsMatchIn(it) }
-        .toList().joinToString("\n")
-    val addresses = read("ip -o addr")
-    val routes = read("ip route")
-    val tailscale = read("tailscale status")
-    val tailscaleIp = read("tailscale ip -4")
-    val wireguard = read("wg show")
-    val singBox = read("sing-box version")
-    val sections = listOf(
-        "VPN-процессы" to processes,
-        "VPN-интерфейсы и адреса" to addresses.lineSequence().filter { Regex("tailscale|tun[0-9]*|wg[0-9]*").containsMatchIn(it) }.joinToString("\n"),
-        "Маршруты" to routes.lineSequence().filter { Regex("tailscale|tun|wg").containsMatchIn(it) }.joinToString("\n"),
-        "Tailscale status" to tailscale,
-        "Tailscale IPv4" to tailscaleIp,
-        "WireGuard" to wireguard,
-        "sing-box" to singBox
-    ).filter { it.second.isNotBlank() }
-    return if (sections.isEmpty()) "Не удалось получить подтверждённые сведения о VPN через SSH."
-        else sections.joinToString("\n\n") { (title, value) -> "$title:\n$value" }
+private fun readVpnDiagnostics(api: RouterApi, ssh: SshTerminal?): String {
+    fun read(command: String, args: List<String>, sshCommand: String): String {
+        val sshValue = if (ssh != null) runCatching { ssh.execReadOnly(sshCommand).trim() }.getOrNull().orEmpty() else ""
+        if (sshValue.isNotBlank()) return sshValue
+        return runCatching { api.execReadOnly(command, args).trim() }.getOrDefault("")
+    }
+
+    val vpnPattern = Regex("tailscale|tailscaled|sing-box|xray|openvpn|wireguard|wg[0-9]*", RegexOption.IGNORE_CASE)
+    val processes = read("ps", emptyList(), "ps").lineSequence()
+        .filter { vpnPattern.containsMatchIn(it) }.joinToString("\n")
+    val addresses = read("ip", listOf("-o", "addr"), "ip -o addr")
+    val routesRaw = read("ip", listOf("route"), "ip route")
+    val tailscale = read("tailscale", listOf("status"), "tailscale status")
+    val tailscaleIp = read("tailscale", listOf("ip", "-4"), "tailscale ip -4")
+    val singBox = read("sing-box", listOf("version"), "sing-box version")
+    val top = read("top", listOf("-b", "-n", "1"), "top -b -n 1")
+    val topLines = top.lines()
+    val topHeaderIndex = topLines.indexOfFirst {
+        val line = it.uppercase()
+        line.contains("PID") && (line.contains("%CPU") || line.contains("CPU%"))
+    }
+    val processStats = if (topHeaderIndex >= 0) {
+        val header = topLines[topHeaderIndex]
+        val rows = topLines.drop(topHeaderIndex + 1).filter { vpnPattern.containsMatchIn(it) }
+        (listOf(header) + rows).joinToString("\n")
+    } else topLines.filter { vpnPattern.containsMatchIn(it) }.joinToString("\n")
+    val tunnelInterfaces = addresses.lineSequence()
+        .filter { Regex("tailscale|tun[0-9]*|wg[0-9]*", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        .joinToString("\n")
+    val routes = routesRaw.lineSequence()
+        .filter { Regex("tailscale|tun|wg", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        .joinToString("\n")
+
+    return formatVpnDiagnostics(
+        processes = processes,
+        tailscaleStatus = tailscale,
+        tailscaleIp = tailscaleIp,
+        singBoxVersion = singBox,
+        tunnelInterfaces = tunnelInterfaces,
+        processStats = processStats,
+        routes = routes,
+        logs = ""
+    )
 }
+
+internal fun formatVpnDiagnostics(
+    processes: String,
+    tailscaleStatus: String,
+    tailscaleIp: String,
+    singBoxVersion: String,
+    tunnelInterfaces: String,
+    processStats: String,
+    routes: String,
+    logs: String
+): String = listOf(
+    "VPN_PROCESSES" to processes,
+    "TAILSCALE_STATUS" to tailscaleStatus,
+    "TAILSCALE_IP" to tailscaleIp,
+    "SING_BOX_VERSION" to singBoxVersion,
+    "TUNNEL_INTERFACES" to tunnelInterfaces,
+    "VPN_PROCESS_STATS" to processStats,
+    "ROUTES" to routes,
+    "VPN_LOGS" to logs
+).joinToString("\n") { (marker, value) -> "$marker\n$value" }
 
 internal fun normalizeServiceInventory(vararg sources: JSONObject?): JSONObject {
     val result = JSONObject()
