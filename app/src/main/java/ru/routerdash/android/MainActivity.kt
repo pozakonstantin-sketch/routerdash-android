@@ -1010,6 +1010,17 @@ private fun OverviewScreen(s: Snapshot) {
                 }
             }
         }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            InfoCard("История загрузки процессора · последние 48 измерений") {
+                CpuHistoryChart(s.cpuHistory)
+                Text(
+                    if (s.cpuHistory.isEmpty()) "Собираем первые измерения CPU. График появится после второго обновления."
+                    else "Текущая загрузка: ${s.cpuHistory.last()}% · интервал обновления: ${s.cpuHistory.size} точек",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         item {
             DashboardMiniCard("Температура CPU", s.temperatureC?.let { String.format(java.util.Locale.US, "%.1f °C", it) } ?: "Нет датчика",
                 "Датчик thermal/hwmon", androidx.compose.ui.graphics.Color(0xFFFFB454), Icons.Outlined.DeviceThermostat)
@@ -1645,7 +1656,7 @@ private fun serviceDescription(name: String): String {
     }
 }
 
-private fun processUsage(output: String?, service: String): Pair<String, String>? {
+internal fun processUsage(output: String?, service: String): Pair<String, String>? {
     if (output.isNullOrBlank()) return null
     val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
     val topLines = sections.first().lines()
@@ -1957,17 +1968,15 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, diagnostics:
     }
 }
 
-private fun extractTopProcessRows(top: String): List<String> {
+internal fun extractTopProcessRows(top: String): List<String> {
     val lines = top.lines()
     val headerIndex = lines.indexOfFirst { line ->
-        val normalized = line.uppercase()
-        val hasCpu = normalized.contains("%CPU") || normalized.contains("CPU%")
-        val hasMemory = normalized.contains("%VSZ") || normalized.contains("%MEM") ||
-            normalized.contains("RSS") || normalized.contains("RES")
-        normalized.contains("PID") && hasCpu && hasMemory
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && columns.any { it == "%CPU" || it == "CPU%" }
     }
     if (headerIndex < 0) return emptyList()
-    return lines.drop(headerIndex + 1).filter { it.trim().matches(Regex("^\\d+\\s+.*")) }
+    return lines.drop(headerIndex + 1)
+        .filter { it.trim().matches(Regex("^\\d+\\s+.*")) }
 }
 
 @Composable
