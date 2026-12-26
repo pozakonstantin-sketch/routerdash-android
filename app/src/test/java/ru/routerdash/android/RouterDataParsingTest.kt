@@ -97,4 +97,14 @@ PID COMM RSS
         assertEquals(256L, crond.memoryKb)
     }
 
+    @Test fun parsesResidentMemoryFromTopWhenPsRssIsUnavailable() {
+        val output = """PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ COMMAND
+321 root 20 0 2048 1M 128 S 2.5 0.2 0:00 hostapd"""
+        val process = parseProcessMetrics(output).single()
+        assertEquals("321", process.pid)
+        assertEquals("hostapd", process.name)
+        assertEquals(2.5, process.cpuPercent!!, 0.001)
+        assertEquals(1024L, process.memoryKb)
+    }
+
 }
