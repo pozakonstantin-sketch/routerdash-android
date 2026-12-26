@@ -3048,7 +3048,7 @@ private fun readVpnDiagnostics(api: RouterApi, ssh: SshTerminal?): String {
     val logOutput = read("logread", listOf("-l", "300"), "logread -l 300")
     val vpnLogs = logOutput.lineSequence()
         .filter { vpnPattern.containsMatchIn(it) }
-        .joinToString("\\n")
+        .joinToString("\n")
     val topLines = top.lines()
     val topHeaderIndex = topLines.indexOfFirst {
         val line = it.uppercase()
