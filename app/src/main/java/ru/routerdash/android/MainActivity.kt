@@ -9,7 +9,6 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -26,20 +25,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -64,16 +56,27 @@ import java.io.OutputStream
 
 @Composable
 private fun RouterDashIcon(index: Int, description: String?, modifier: Modifier = Modifier.size(40.dp)) {
-    val atlas = ImageBitmap.imageResource(R.drawable.routerdash_icons_atlas)
-    val cellSize = atlas.width / 4
-    Canvas(modifier.semantics { contentDescription = description.orEmpty() }) {
-        drawImage(
-            image = atlas,
-            srcOffset = IntOffset((index % 4) * cellSize, (index / 4) * cellSize),
-            srcSize = IntSize(cellSize, cellSize),
-            dstSize = IntSize(size.width.toInt(), size.height.toInt()),
-            filterQuality = FilterQuality.Medium
-        )
+    // Native vector artwork keeps the original aspect ratio at every screen density.
+    if (index == 0) {
+        Icon(painterResource(R.drawable.ic_routerdash_foreground), description, modifier = modifier)
+    } else {
+        val image = when (index) {
+            1, 14 -> Icons.Outlined.DeviceThermostat
+            2 -> Icons.Outlined.Policy
+            3 -> Icons.Outlined.Verified
+            4 -> Icons.Outlined.Storage
+            5 -> Icons.Outlined.CheckCircle
+            6 -> Icons.Outlined.Download
+            7 -> Icons.Outlined.Settings
+            8 -> Icons.Outlined.VpnKey
+            9 -> Icons.Outlined.WarningAmber
+            10 -> Icons.Outlined.Terminal
+            11 -> Icons.Outlined.Refresh
+            12 -> Icons.Outlined.Search
+            13 -> Icons.Outlined.Settings
+            else -> Icons.Outlined.CheckCircle
+        }
+        Icon(imageVector = image, contentDescription = description, modifier = modifier)
     }
 }
 
@@ -196,6 +199,23 @@ class MainActivity : FragmentActivity() {
 
 private enum class Screen(val title: String) {
     OVERVIEW("Обзор"), NETWORK("Сеть"), DEVICES("Устройства"), STORAGE("Диски"), PACKAGES("Пакеты"), DOWNLOADS("Загрузки"), SERVICES("Службы"), VPN("VPN"), FIREWALL("Firewall"), PROCESSES("Процессы"), SSH("SSH-терминал"), SYNC("Синхронизация"), LOGS("Журнал"), SETTINGS("Настройки")
+}
+
+private fun iconIndexForScreen(screen: Screen): Int = when (screen) {
+    Screen.OVERVIEW -> 1
+    Screen.NETWORK -> 2
+    Screen.DEVICES -> 3
+    Screen.STORAGE -> 4
+    Screen.PACKAGES -> 5
+    Screen.DOWNLOADS -> 6
+    Screen.SERVICES -> 7
+    Screen.VPN -> 8
+    Screen.FIREWALL -> 9
+    Screen.PROCESSES -> 14
+    Screen.SSH -> 10
+    Screen.SYNC -> 11
+    Screen.LOGS -> 12
+    Screen.SETTINGS -> 13
 }
 private data class TrafficPoint(val rx: Long, val tx: Long)
 private data class Snapshot(
@@ -713,7 +733,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        RouterDashIcon(selected.ordinal + 1, selected.title, Modifier.size(56.dp))
+                        RouterDashIcon(iconIndexForScreen(selected), selected.title, Modifier.size(56.dp))
                         Text(selected.title, style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold)
                     }
@@ -1508,14 +1528,48 @@ private fun findArray(root: JSONObject?, keys: List<String>): JSONArray {
 
 internal fun findArrayDeep(root: Any?, keys: List<String>, depth: Int = 0): JSONArray {
     if (depth > 8 || root == null) return JSONArray()
-    if (root is JSONArray) return root
-    if (root is JSONObject) {
-        keys.forEach { key -> root.optJSONArray(key)?.let { return it } }
-        val iterator = root.keys()
-        while (iterator.hasNext()) {
-            val value = root.opt(iterator.next())
-            val found = findArrayDeep(value, keys, depth + 1)
-            if (found.length() > 0) return found
+    when (root) {
+        is JSONObject -> {
+            // Prefer arrays stored under explicitly requested keys. Unrelated arrays
+            // such as "items" must never be mistaken for leases, logs or mount points.
+            for (key in keys) {
+                when (val candidate = root.opt(key)) {
+                    is JSONArray -> if (candidate.length() > 0) return candidate
+                    is JSONObject -> {
+                        val nested = findArrayDeep(candidate, keys, depth + 1)
+                        if (nested.length() > 0) return nested
+                    }
+                }
+            }
+            val iterator = root.keys()
+            while (iterator.hasNext()) {
+                val value = root.opt(iterator.next())
+                val nested = when (value) {
+                    is JSONObject -> findArrayDeep(value, keys, depth + 1)
+                    is JSONArray -> {
+                        var found = JSONArray()
+                        for (index in 0 until value.length()) {
+                            val item = value.opt(index)
+                            if (item is JSONObject || item is JSONArray) {
+                                found = findArrayDeep(item, keys, depth + 1)
+                                if (found.length() > 0) break
+                            }
+                        }
+                        found
+                    }
+                    else -> JSONArray()
+                }
+                if (nested.length() > 0) return nested
+            }
+        }
+        is JSONArray -> {
+            for (index in 0 until root.length()) {
+                val item = root.opt(index)
+                if (item is JSONObject || item is JSONArray) {
+                    val nested = findArrayDeep(item, keys, depth + 1)
+                    if (nested.length() > 0) return nested
+                }
+            }
         }
     }
     return JSONArray()
@@ -1968,6 +2022,93 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, diagnostics:
     }
 }
 
+internal data class ProcessMetric(
+    val pid: String,
+    val name: String,
+    val cpuPercent: Double? = null,
+    val memoryKb: Long? = null
+)
+
+private fun parseMemoryKilobytes(raw: String?): Long? {
+    val match = Regex("""^([0-9]+(?:\.[0-9]+)?)([KMG]?)$""", RegexOption.IGNORE_CASE)
+        .matchEntire(raw?.trim().orEmpty()) ?: return null
+    val value = match.groupValues[1].toDoubleOrNull() ?: return null
+    val multiplier = when (match.groupValues[2].uppercase()) {
+        "M" -> 1024.0
+        "G" -> 1024.0 * 1024.0
+        else -> 1.0
+    }
+    return (value * multiplier).toLong().takeIf { it >= 0L }
+}
+
+private fun parseTopProcessMetrics(top: String): List<ProcessMetric> {
+    val lines = top.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && columns.any { it == "%CPU" || it == "CPU%" }
+    }
+    if (headerIndex < 0) return emptyList()
+    val columns = lines[headerIndex].trim().uppercase().split(Regex("\\s+"))
+    val pidIndex = columns.indexOf("PID")
+    val cpuIndex = columns.indexOfFirst { it == "%CPU" || it == "CPU%" }
+    val commandIndex = columns.indexOfFirst { it in listOf("COMMAND", "CMD", "NAME", "COMM") }
+        .takeIf { it >= 0 } ?: columns.lastIndex
+    val memoryIndex = columns.indexOfFirst { it == "RES" || it == "RSS" }
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        val fields = line.trim().split(Regex("\\s+"))
+        if (fields.size <= maxOf(pidIndex, cpuIndex, commandIndex)) return@mapNotNull null
+        val pid = fields.getOrNull(pidIndex)?.takeIf { it.all(Char::isDigit) } ?: return@mapNotNull null
+        val name = fields.drop(commandIndex).joinToString(" ").ifBlank { "неизвестно" }
+        val cpu = fields.getOrNull(cpuIndex)?.removeSuffix("%")?.toDoubleOrNull()
+        val memory = fields.getOrNull(memoryIndex)?.let(::parseMemoryKilobytes)
+        ProcessMetric(pid, name, cpu, memory)
+    }
+}
+
+private fun parsePsProcessMemory(ps: String): List<ProcessMetric> {
+    val lines = ps.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && "RSS" in columns
+    }
+    if (headerIndex < 0) return emptyList()
+    val columns = lines[headerIndex].trim().uppercase().split(Regex("\\s+"))
+    val pidIndex = columns.indexOf("PID")
+    val rssIndex = columns.indexOf("RSS")
+    val commandIndex = columns.indexOfFirst { it in listOf("COMM", "COMMAND", "CMD", "NAME") }
+    if (pidIndex < 0 || rssIndex < 0) return emptyList()
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        val fields = line.trim().split(Regex("\\s+"))
+        if (fields.size <= maxOf(pidIndex, rssIndex)) return@mapNotNull null
+        val pid = fields.getOrNull(pidIndex)?.takeIf { it.all(Char::isDigit) } ?: return@mapNotNull null
+        val name = when {
+            commandIndex < 0 -> fields.getOrNull(1).orEmpty()
+            commandIndex > rssIndex -> fields.drop(commandIndex).joinToString(" ")
+            else -> fields.getOrNull(commandIndex).orEmpty()
+        }.ifBlank { "неизвестно" }
+        val memory = fields.getOrNull(rssIndex)?.let(::parseMemoryKilobytes)
+        ProcessMetric(pid, name, memoryKb = memory)
+    }
+}
+
+internal fun parseProcessMetrics(output: String?): List<ProcessMetric> {
+    if (output.isNullOrBlank()) return emptyList()
+    val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
+    val merged = linkedMapOf<String, ProcessMetric>()
+    parseTopProcessMetrics(sections.first()).forEach { merged[it.pid] = it }
+    sections.getOrNull(1)?.let(::parsePsProcessMemory)?.forEach { ps ->
+        val top = merged[ps.pid]
+        merged[ps.pid] = if (top == null) ps else top.copy(
+            name = top.name.ifBlank { ps.name },
+            memoryKb = ps.memoryKb ?: top.memoryKb
+        )
+    }
+    return merged.values.sortedWith(
+        compareByDescending<ProcessMetric> { it.cpuPercent ?: -1.0 }
+            .thenBy { it.pid.toIntOrNull() ?: Int.MAX_VALUE }
+    )
+}
+
 internal fun extractTopProcessRows(top: String): List<String> {
     val lines = top.lines()
     val headerIndex = lines.indexOfFirst { line ->
@@ -1982,44 +2123,73 @@ internal fun extractTopProcessRows(top: String): List<String> {
 @Composable
 private fun ProcessesScreen(output: String?, onRefresh: () -> Unit) {
     val sections = output.orEmpty().split("\n--ROUTERDASH-PS--\n", limit = 2)
-    val top = sections.getOrNull(0).orEmpty().trim()
-    val psRows = sections.getOrNull(1).orEmpty().lineSequence().filter { it.isNotBlank() }.toList()
-    val topRows = remember(top) { extractTopProcessRows(top) }
-    val processRows = if (topRows.isNotEmpty()) topRows else psRows
+    val top = sections.firstOrNull().orEmpty().trim()
+    val processes = remember(output) { parseProcessMetrics(output) }
     var query by rememberSaveable { mutableStateOf("") }
-    val filteredRows = remember(processRows, query) {
-        processRows.filter { query.isBlank() || it.contains(query, true) }
+    val filtered = remember(processes, query) {
+        processes.filter { query.isBlank() || it.name.contains(query, true) || it.pid.contains(query) }
     }
-    LazyColumn(contentPadding = PaddingValues(vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text("Процессы роутера", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, contentDescription = "Обновить процессы") }            }
-            Text("Список берётся из таблицы top, если роутер её возвращает; иначе используется ps. Проценты показываются только если они есть в заголовке top.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Обновить процессы")
+                }
+            }
+            Text(
+                "Метрики CPU берутся из top, объём памяти RSS — из ps; строки объединяются по PID.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         item {
             InfoCard("Загрузка системы · top") {
-                Text(top.ifBlank { "Нет данных top. Нажми «Обновить» или проверь доступ file.exec." },
+                Text(
+                    top.ifBlank { "Нет данных top. Нажми «Обновить» или проверь доступ file.exec." },
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall)
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
         item {
-            Text(if (topRows.isNotEmpty()) "Процессы · CPU / память из top" else "Процессы · список ps (без метрик CPU/RAM)",
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                label = { Text("Поиск процесса") }, singleLine = true)
-            Text("${filteredRows.size} строк", style = MaterialTheme.typography.labelSmall,
+            Text("Процессы · CPU / ОЗУ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                query, { query = it }, Modifier.fillMaxWidth(),
+                label = { Text("Поиск по PID или имени") }, singleLine = true
+            )
+            Text("${filtered.size} процессов", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (filteredRows.isEmpty()) item { EmptyState("Список процессов пуст или данные недоступны. Проверь диагностический текст top выше.") }
-        else items(filteredRows) { row ->
-            Text(row, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall)
+        if (filtered.isEmpty()) {
+            item { EmptyState("Список процессов пуст или данные недоступны. Проверь диагностический текст top выше.") }
+        } else {
+            items(filtered, key = { it.pid }) { process ->
+                InfoCard("PID ${process.pid} · ${process.name}") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("CPU", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(process.cpuPercent?.let {
+                                String.format(java.util.Locale.US, "%.1f%%", it)
+                            } ?: "Нет данных", fontWeight = FontWeight.SemiBold)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("ОЗУ · RSS", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(process.memoryKb?.let { formatBytes(it * 1024L) } ?: "Нет данных",
+                                fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
     }
 }
