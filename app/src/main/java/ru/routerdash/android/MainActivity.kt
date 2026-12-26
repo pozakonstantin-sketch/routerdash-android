@@ -3045,6 +3045,10 @@ private fun readVpnDiagnostics(api: RouterApi, ssh: SshTerminal?): String {
     val tailscaleIp = read("tailscale", listOf("ip", "-4"), "tailscale ip -4")
     val singBox = read("sing-box", listOf("version"), "sing-box version")
     val top = read("top", listOf("-b", "-n", "1"), "top -b -n 1")
+    val logOutput = read("logread", listOf("-l", "300"), "logread -l 300")
+    val vpnLogs = logOutput.lineSequence()
+        .filter { vpnPattern.containsMatchIn(it) }
+        .joinToString("\\n")
     val topLines = top.lines()
     val topHeaderIndex = topLines.indexOfFirst {
         val line = it.uppercase()
@@ -3070,7 +3074,7 @@ private fun readVpnDiagnostics(api: RouterApi, ssh: SshTerminal?): String {
         tunnelInterfaces = tunnelInterfaces,
         processStats = processStats,
         routes = routes,
-        logs = ""
+        logs = vpnLogs
     )
 }
 
