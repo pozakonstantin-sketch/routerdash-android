@@ -1001,7 +1001,7 @@ private fun OverviewScreen(s: Snapshot) {
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        userScrollEnabled = false,
+        userScrollEnabled = true,
         contentPadding = PaddingValues(horizontal = 3.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -1992,7 +1992,7 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, diagnostics:
                         color = if (running) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold)
                 }
-                InfoLine("Автозапуск", if (service.optBoolean("enabled")) "Включён" else "Выключен")
+                InfoLine("Автозапуск", if (!service.has("enabled")) "Нет данных" else if (service.optBoolean("enabled")) "Включён" else "Выключен")
                 Text(serviceDescription(name), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val usage = processUsage(processes, name)
                 InfoLine("CPU процесса", usage?.first?.let { "$it%" } ?: "Нет данных")
