@@ -108,6 +108,8 @@ jobs:
 
       - name: Configure Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Run activity launch test in Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
