@@ -277,9 +277,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                                 ?: runCatching { sshSession?.execReadOnly("cat /proc/stat") }.getOrNull()
                                 ?: runCatching { client.execReadOnly("cat", listOf("/proc/stat")) }.getOrNull(),
                             networkDevices = client.call("luci-rpc", "getNetworkDevices"),
-                            storage = runCatching { parseDfOutput(client.execReadOnly("df", listOf("-kP"))) }.getOrNull()
-                                ?.takeIf { it.length() > 0 }
-                                ?: runCatching { sshSession?.execReadOnly("df -kP")?.let(::parseDfOutput) }.getOrNull(),
+                            storage = readOverviewMounts(client, sshSession),
                             vpnStatus = readVpnDiagnostics(client, sshSession)
                         )
                         Screen.NETWORK -> {
@@ -1599,6 +1597,60 @@ internal fun findArrayDeep(root: Any?, keys: List<String>, depth: Int = 0): JSON
         }
     }
     return JSONArray()
+}
+
+private fun readOverviewMounts(api: RouterApi, ssh: SshTerminal?): JSONArray {
+    var mounts = runCatching { normalizeMounts(api.callArray("luci", "getMountPoints")) }
+        .getOrDefault(JSONArray())
+    if (mounts.length() == 0) {
+        mounts = runCatching {
+            normalizeMounts(findArrayDeep(api.call("luci", "getMountPoints"),
+                listOf("mounts", "mount_points", "mountpoints", "results", "entries", "data")))
+        }.getOrDefault(JSONArray())
+    }
+
+    val rpcDf = runCatching { parseDfOutput(api.execReadOnly("df", listOf("-kP"))) }.getOrNull()
+    val dfRows = rpcDf?.takeIf { it.length() > 0 } ?: runCatching {
+        ssh?.execReadOnly("df -kP")?.let(::parseDfOutput)
+    }.getOrNull() ?: JSONArray()
+    val merged = mergeMountMetrics(mounts, dfRows)
+    if (merged.length() > 0) return merged
+
+    val rpcMounts = runCatching {
+        parseProcMounts(readUbusFile(api, "/proc/mounts").orEmpty())
+    }.getOrDefault(JSONArray())
+    if (rpcMounts.length() > 0) return rpcMounts
+    return runCatching { ssh?.execReadOnly("cat /proc/mounts")?.let(::parseProcMounts) }
+        .getOrNull() ?: JSONArray()
+}
+
+internal fun mergeMountMetrics(mounts: JSONArray, metrics: JSONArray): JSONArray {
+    val merged = JSONArray()
+    val indexes = mutableMapOf<String, Int>()
+
+    fun add(row: JSONObject, updateExisting: Boolean) {
+        val mount = row.optString("mount")
+        if (mount.isBlank()) return
+        val existingIndex = indexes[mount]
+        if (existingIndex == null) {
+            merged.put(JSONObject(row.toString()))
+            indexes[mount] = merged.length() - 1
+        } else if (updateExisting) {
+            val existing = merged.optJSONObject(existingIndex) ?: JSONObject()
+            listOf("device", "size", "used", "avail").forEach { key ->
+                if (row.has(key)) existing.put(key, row.opt(key))
+            }
+            merged.put(existingIndex, existing)
+        }
+    }
+
+    for (index in 0 until mounts.length()) {
+        mounts.optJSONObject(index)?.let { add(it, updateExisting = false) }
+    }
+    for (index in 0 until metrics.length()) {
+        metrics.optJSONObject(index)?.let { add(it, updateExisting = true) }
+    }
+    return merged
 }
 
 private fun normalizeMounts(source: JSONArray): JSONArray {
