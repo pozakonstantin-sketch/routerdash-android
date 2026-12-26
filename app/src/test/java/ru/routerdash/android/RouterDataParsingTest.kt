@@ -1,5 +1,6 @@
 package ru.routerdash.android
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -66,6 +67,32 @@ PID COMM RSS
         assertEquals("512.0 КБ", usage?.second)
     }
 
+
+    @Test fun mergesLuCIMountsWithFilesystemUsageWithoutDuplicates() {
+        val mounts = JSONArray().put(
+            JSONObject().put("device", "/dev/sda1").put("mount", "/mnt/sda")
+                .put("size", 0).put("used", 0).put("avail", 0)
+        ).put(
+            JSONObject().put("device", "overlayfs:/overlay").put("mount", "/overlay")
+                .put("size", 80L * 1024L * 1024L).put("used", 60L * 1024L * 1024L)
+                .put("avail", 20L * 1024L * 1024L)
+        )
+        val df = JSONArray().put(
+            JSONObject().put("device", "/dev/sda1").put("mount", "/mnt/sda")
+                .put("size", 233L * 1024L * 1024L * 1024L)
+                .put("used", 190L * 1024L * 1024L * 1024L)
+                .put("avail", 43L * 1024L * 1024L * 1024L)
+        )
+        val merged = mergeMountMetrics(mounts, df)
+        assertEquals(2, merged.length())
+        val ssd = (0 until merged.length()).mapNotNull { merged.optJSONObject(it) }
+            .first { it.optString("mount") == "/mnt/sda" }
+        assertEquals(233L * 1024L * 1024L * 1024L, ssd.optLong("size"))
+        assertEquals(190L * 1024L * 1024L * 1024L, ssd.optLong("used"))
+        val overlay = (0 until merged.length()).mapNotNull { merged.optJSONObject(it) }
+            .first { it.optString("mount") == "/overlay" }
+        assertEquals(60L * 1024L * 1024L, overlay.optLong("used"))
+    }
 
     @Test fun findsDhcpLeaseArrayInsideNestedRpcResponse() {
         val response = JSONObject(
