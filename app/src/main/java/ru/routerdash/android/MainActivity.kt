@@ -1,5 +1,7 @@
 package ru.routerdash.android
 
+import android.annotation.SuppressLint
+
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
 import androidx.biometric.BiometricManager
@@ -111,6 +113,7 @@ class MainActivity : FragmentActivity() {
         startActivityForResult(intent, syncFolderRequestCode)
     }
 
+    @SuppressLint("WrongConstant")
     @Deprecated("Deprecated in Android API; bounded request code avoids registry overflow on affected devices")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -118,7 +121,9 @@ class MainActivity : FragmentActivity() {
             val uri = data?.data ?: return
             val grantFlags = data.flags and
                 (android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            runCatching { contentResolver.takePersistableUriPermission(uri, grantFlags) }
+            if (grantFlags != 0) {
+                runCatching { contentResolver.takePersistableUriPermission(uri, grantFlags) }
+            }
             pickedSyncFolderUri.value = uri.toString()
         }
     }
