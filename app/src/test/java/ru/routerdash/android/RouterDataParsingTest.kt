@@ -45,7 +45,9 @@ class RouterDataParsingTest {
     }
 
     @Test fun extractsTopRowsWhenCpuColumnExistsWithoutMemoryColumn() {
-        val top = "PID USER %CPU COMMAND\\n10 root 0.3 dnsmasq\\n11 root 0.0 netifd"
+        val top = """PID USER %CPU COMMAND
+10 root 0.3 dnsmasq
+11 root 0.0 netifd"""
         assertEquals(
             listOf("10 root 0.3 dnsmasq", "11 root 0.0 netifd"),
             extractTopProcessRows(top)
@@ -53,11 +55,12 @@ class RouterDataParsingTest {
     }
 
     @Test fun extractsServiceCpuAndResidentMemoryFromDiagnostics() {
-        val output = "top\\n" +
-            "PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ COMMAND\\n" +
-            "123 root 20 0 1000 512 100 S 1.2 0.1 0:00 dnsmasq\\n" +
-            "--ROUTERDASH-PS--\\n" +
-            "PID COMM RSS\\n123 dnsmasq 512"
+        val output = """top
+PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ COMMAND
+123 root 20 0 1000 512 100 S 1.2 0.1 0:00 dnsmasq
+--ROUTERDASH-PS--
+PID COMM RSS
+123 dnsmasq 512"""
         val usage = processUsage(output, "dnsmasq")
         assertEquals("1.2", usage?.first)
         assertEquals("512.0 КБ", usage?.second)
@@ -66,12 +69,32 @@ class RouterDataParsingTest {
 
     @Test fun findsDhcpLeaseArrayInsideNestedRpcResponse() {
         val response = JSONObject(
-            """{"result":{"data":{"dhcp_leases":[{"ipaddr":"192.168.1.20","macaddr":"AA:BB:CC:DD:EE:FF"}]}}}"""
+            """{"unrelated":{"items":[{"wrong":true}]},"result":{"data":{"dhcp_leases":[{"ipaddr":"192.168.1.20","macaddr":"AA:BB:CC:DD:EE:FF"}]}}}"""
         )
         val leases = findArrayDeep(response, listOf("dhcp_leases", "leases", "results", "entries"))
         assertEquals(1, leases.length())
         assertEquals("192.168.1.20", leases.getJSONObject(0).getString("ipaddr"))
     }
 
+    @Test fun mergesTopCpuAndPsResidentMemoryByPid() {
+        val output = """PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ COMMAND
+123 root 20 0 1000 512 100 S 1.2 0.1 0:00 dnsmasq
+124 root 20 0 1000 128 64 S 0.2 0.0 0:00 netifd
+--ROUTERDASH-PS--
+PID COMM RSS
+123 dnsmasq 1024
+124 netifd 128
+125 crond 256"""
+        val processes = parseProcessMetrics(output)
+        assertEquals(3, processes.size)
+        val dnsmasq = processes.first { it.pid == "123" }
+        assertEquals("dnsmasq", dnsmasq.name)
+        assertEquals(1.2, dnsmasq.cpuPercent!!, 0.001)
+        assertEquals(1024L, dnsmasq.memoryKb)
+        val crond = processes.first { it.pid == "125" }
+        assertEquals("crond", crond.name)
+        assertNull(crond.cpuPercent)
+        assertEquals(256L, crond.memoryKb)
+    }
 
 }
