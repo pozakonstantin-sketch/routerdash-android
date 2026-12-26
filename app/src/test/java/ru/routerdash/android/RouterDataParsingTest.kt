@@ -44,4 +44,24 @@ class RouterDataParsingTest {
         )
     }
 
+    @Test fun extractsTopRowsWhenCpuColumnExistsWithoutMemoryColumn() {
+        val top = "PID USER %CPU COMMAND\\n10 root 0.3 dnsmasq\\n11 root 0.0 netifd"
+        assertEquals(
+            listOf("10 root 0.3 dnsmasq", "11 root 0.0 netifd"),
+            extractTopProcessRows(top)
+        )
+    }
+
+    @Test fun extractsServiceCpuAndResidentMemoryFromDiagnostics() {
+        val output = "top\\n" +
+            "PID USER PR NI VIRT RES SHR S %CPU %MEM TIME+ COMMAND\\n" +
+            "123 root 20 0 1000 512 100 S 1.2 0.1 0:00 dnsmasq\\n" +
+            "--ROUTERDASH-PS--\\n" +
+            "PID COMM RSS\\n123 dnsmasq 512"
+        val usage = processUsage(output, "dnsmasq")
+        assertEquals("1.2", usage?.first)
+        assertEquals("512.0 КБ", usage?.second)
+    }
+
+
 }
