@@ -282,24 +282,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                         )
                         Screen.NETWORK -> {
                             val ifaceDump = client.call("network.interface", "dump")
-                            val radios = client.call("luci-rpc", "getWirelessDevices")
-                            // Enrich each AP interface with associated stations, matching LuCI's iwinfo calls.
-                            radios.keys().asSequence().toList().forEach { radioKey ->
-                                val radio = radios.optJSONObject(radioKey) ?: return@forEach
-                                val interfaces = radio.optJSONArray("interfaces") ?: return@forEach
-                                for (index in 0 until interfaces.length()) {
-                                    val wifiIface = interfaces.optJSONObject(index) ?: continue
-                                    val ifname = wifiIface.optString("ifname")
-                                    if (ifname.isBlank()) continue
-                                    runCatching {
-                                        val assoc = client.call("iwinfo", "assoclist", JSONObject().put("device", ifname))
-                                        wifiIface.put("associations", assoc.optJSONArray("results") ?: JSONArray())
-                                    }.onFailure {
-                                        wifiIface.put("associations", JSONArray())
-                                        wifiIface.put("association_error", it.message ?: "Недоступно")
-                                    }
-                                }
-                            }
+                            val radios = readWirelessDevices(client)
                             snapshot.copy(network = ifaceDump, wireless = radios)
                         }
                         Screen.DEVICES -> {
@@ -317,7 +300,8 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             }
                             val combined = JSONObject().put("dhcp_leases", leaseArray)
                                 .put("arp_entries", arp)
-                            snapshot.copy(devices = combined)
+                            val radios = readWirelessDevices(client)
+                            snapshot.copy(devices = combined, wireless = radios)
                         }
                         Screen.STORAGE -> {
                             val failures = mutableListOf<String>()
@@ -3068,6 +3052,27 @@ internal fun parseTemperatureC(raw: String?): Double? {
     val value = raw?.trim()?.toDoubleOrNull() ?: return null
     val celsius = if (value > 1000.0) value / 1000.0 else value
     return celsius.takeIf { it in -20.0..150.0 }
+}
+
+private fun readWirelessDevices(api: RouterApi): JSONObject {
+    val radios = runCatching { api.call("luci-rpc", "getWirelessDevices") }.getOrDefault(JSONObject())
+    radios.keys().asSequence().toList().forEach { radioKey ->
+        val radio = radios.optJSONObject(radioKey) ?: return@forEach
+        val interfaces = radio.optJSONArray("interfaces") ?: return@forEach
+        for (index in 0 until interfaces.length()) {
+            val wifiIface = interfaces.optJSONObject(index) ?: continue
+            val ifname = wifiIface.optString("ifname")
+            if (ifname.isBlank()) continue
+            runCatching {
+                val assoc = api.call("iwinfo", "assoclist", JSONObject().put("device", ifname))
+                wifiIface.put("associations", assoc.optJSONArray("results") ?: JSONArray())
+            }.onFailure {
+                wifiIface.put("associations", JSONArray())
+                wifiIface.put("association_error", it.message ?: "Недоступно")
+            }
+        }
+    }
+    return radios
 }
 
 private fun readRouterTemperature(api: RouterApi, ssh: SshTerminal?): Double? {
