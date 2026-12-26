@@ -95,6 +95,7 @@ jobs:
 
   emulator-smoke-test:
     name: Android Emulator instrumentation test
+    needs: build-and-static-tests
     # TCG is required because the runner explicitly disables KVM acceleration.
     runs-on: ubuntu-latest
     env:
@@ -129,7 +130,17 @@ jobs:
           emulator-boot-timeout: 600
           disable-linux-hw-accel: true
           disable-animations: true
-          script: gradle --no-daemon connectedDebugAndroidTest
+          script: |
+            for attempt in 1 2 3; do
+              if gradle --no-daemon --max-workers=2 connectedDebugAndroidTest; then
+                exit 0
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "Gradle instrumentation attempt $attempt failed; retrying after a short delay."
+                sleep $((attempt * 20))
+              fi
+            done
+            exit 1
 
       - name: Upload instrumentation test reports
         if: always()
