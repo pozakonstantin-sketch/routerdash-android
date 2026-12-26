@@ -286,7 +286,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                         }
                         Screen.DEVICES -> {
                             val leases = runCatching { client.call("luci-rpc", "getDHCPLeases") }.getOrDefault(JSONObject())
-                            val leaseArray = findArray(leases, listOf("dhcp_leases", "leases", "results", "entries"))
+                            val leaseArray = findArrayDeep(leases, listOf("dhcp_leases", "leases", "results", "entries"))
                             val arpRaw = runCatching { readUbusFile(client, "/proc/net/arp") }.getOrNull().orEmpty()
                             val arp = JSONArray()
                             arpRaw.lineSequence().drop(1).forEach { row ->
@@ -1015,7 +1015,7 @@ private fun OverviewScreen(s: Snapshot) {
                 CpuHistoryChart(s.cpuHistory)
                 Text(
                     if (s.cpuHistory.isEmpty()) "Собираем первые измерения CPU. График появится после второго обновления."
-                    else "Текущая загрузка: ${s.cpuHistory.last()}% · интервал обновления: ${s.cpuHistory.size} точек",
+                    else "Текущая загрузка: ${s.cpuHistory.last()}% · собрано измерений: ${s.cpuHistory.size}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1506,7 +1506,7 @@ private fun findArray(root: JSONObject?, keys: List<String>): JSONArray {
     return JSONArray()
 }
 
-private fun findArrayDeep(root: Any?, keys: List<String>, depth: Int = 0): JSONArray {
+internal fun findArrayDeep(root: Any?, keys: List<String>, depth: Int = 0): JSONArray {
     if (depth > 8 || root == null) return JSONArray()
     if (root is JSONArray) return root
     if (root is JSONObject) {
