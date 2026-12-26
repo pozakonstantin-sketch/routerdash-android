@@ -307,7 +307,9 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                         Screen.DEVICES -> {
                             val leases = runCatching { client.call("luci-rpc", "getDHCPLeases") }.getOrDefault(JSONObject())
                             val leaseArray = findArrayDeep(leases, listOf("dhcp_leases", "leases", "results", "entries"))
-                            val arpRaw = runCatching { readUbusFile(client, "/proc/net/arp") }.getOrNull().orEmpty()
+                            val arpRaw = runCatching { readUbusFile(client, "/proc/net/arp") }.getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: runCatching { sshSession?.execReadOnly("cat /proc/net/arp") }.getOrNull().orEmpty()
                             val arp = JSONArray()
                             arpRaw.lineSequence().drop(1).forEach { row ->
                                 val fields = row.trim().split(Regex("\\s+"))
@@ -430,20 +432,23 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             val uciResult = runCatching {
                                 client.call("uci", "get", JSONObject().put("config", "firewall")).toString(2)
                             }
-                            val nftResult = runCatching {
-                                client.execReadOnly("nft", listOf("list", "ruleset"))
-                            }
-                            val statusResult = if (nftResult.isFailure) runCatching {
+                            val nftRpc = runCatching { client.execReadOnly("nft", listOf("list", "ruleset")) }
+                            val nftSsh = if (nftRpc.isFailure || nftRpc.getOrNull().isNullOrBlank()) {
+                                runCatching { sshSession?.execReadOnly("nft list ruleset") }.getOrNull()
+                            } else null
+                            val nftText = nftRpc.getOrNull()?.takeIf { it.isNotBlank() }
+                                ?: nftSsh?.takeIf { it.isNotBlank() }
+                            val statusResult = if (nftText.isNullOrBlank()) runCatching {
                                 client.call("firewall", "status").toString(2)
                             } else Result.success("")
                             val firewallText = buildString {
                                 append("UCI_FIREWALL\n")
                                 append(uciResult.getOrElse { "Ошибка чтения UCI firewall: ${it.message}" })
                                 append("\nNFT_RULESET\n")
-                                append(nftResult.getOrElse {
+                                append(nftText ?: run {
                                     val status = statusResult.getOrNull().orEmpty()
-                                    if (status.isNotBlank()) "nft недоступен через file.exec. Статус firewall:\n$status"
-                                    else "Ошибка чтения nftables: ${it.message}"
+                                    if (status.isNotBlank()) "nft недоступен через RPC и SSH. Статус firewall:\n$status"
+                                    else "Ошибка чтения nftables: ${nftRpc.exceptionOrNull()?.message ?: "нет данных"}"
                                 })
                             }
                             snapshot.copy(firewallRules = firewallText)
@@ -452,12 +457,24 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                         Screen.SERVICES, Screen.PROCESSES -> {
                             // /etc/init.d is the authoritative inventory; ubus supplies runtime state.
                             val serviceFailures = mutableListOf<String>()
-                            val rcServices = runCatching { client.call("rc", "list") }
-                                .onFailure { serviceFailures += "rc.list: ${it.message}" }
-                                .getOrDefault(JSONObject())
-                            val initServices = runCatching { client.call("luci", "getInitList") }
-                                .onFailure { serviceFailures += "luci.getInitList: ${it.message}" }
-                                .getOrNull()
+                            val rcRpc = runCatching { client.call("rc", "list") }
+                            val rcSsh = if (rcRpc.isFailure || rcRpc.getOrNull()?.length() == 0) {
+                                runCatching { sshSession?.execReadOnly("ubus call rc list")?.let(::JSONObject) }.getOrNull()
+                            } else null
+                            val rcServices = rcRpc.getOrNull()?.takeIf { it.length() > 0 } ?: rcSsh ?: JSONObject()
+                            if (rcServices.length() == 0) {
+                                serviceFailures += "rc.list: ${rcRpc.exceptionOrNull()?.message ?: "пустой ответ"}" +
+                                    (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
+                            }
+                            val initRpc = runCatching { client.call("luci", "getInitList") }
+                            val initSsh = if (initRpc.isFailure || initRpc.getOrNull() == null) {
+                                runCatching { sshSession?.execReadOnly("ubus call luci getInitList")?.let(::JSONObject) }.getOrNull()
+                            } else null
+                            val initServices = initRpc.getOrNull() ?: initSsh
+                            if (initServices == null) {
+                                serviceFailures += "luci.getInitList: ${initRpc.exceptionOrNull()?.message ?: "пустой ответ"}" +
+                                    (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
+                            }
                             val initNames = runCatching {
                                 client.execReadOnly("ls", listOf("-1", "/etc/init.d"))
                                     .lineSequence().map { it.trim() }
@@ -505,9 +522,18 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                                     .getOrDefault(JSONObject().put("log", JSONArray()))
                             }
                             if (logs.optJSONArray("log")?.length() == 0) {
-                                logs = runCatching { parseLogReadOutput(client.execReadOnly("logread", listOf("-l", "300"))) }
-                                    .onFailure { failures += "logread: ${it.message}" }
-                                    .getOrDefault(JSONObject().put("log", JSONArray()))
+                                val rpcLog = runCatching { client.execReadOnly("logread", listOf("-l", "300")) }
+                                val sshLog = if (rpcLog.isFailure || rpcLog.getOrNull().isNullOrBlank()) {
+                                    runCatching { sshSession?.execReadOnly("logread -l 300") }.getOrNull()
+                                } else null
+                                val logText = rpcLog.getOrNull()?.takeIf { it.isNotBlank() }
+                                    ?: sshLog?.takeIf { it.isNotBlank() }
+                                logs = if (logText != null) parseLogReadOutput(logText)
+                                    else {
+                                        failures += "logread: ${rpcLog.exceptionOrNull()?.message ?: "пустой ответ"}" +
+                                            (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
+                                        JSONObject().put("log", JSONArray())
+                                    }
                             }
                             val hasEntries = (logs.optJSONArray("log")?.length() ?: 0) > 0
                             snapshot.copy(logs = logs,
@@ -2679,8 +2705,9 @@ internal class SshTerminal(private val context: android.content.Context) {
     @Synchronized
     fun execReadOnly(command: String): String {
         val allowed = setOf("top -b -n 1", "busybox top -b -n 1", "ps -o pid,comm,rss", "ps", "ps w",
-            "df -kP", "df -h", "mount", "cat /proc/mounts", "cat /proc/diskstats", "block info",
+            "df -kP", "df -h", "mount", "cat /proc/mounts", "cat /proc/diskstats", "cat /proc/net/arp", "block info",
             "ls -l /dev", "ls -1 /sys/block", "ls -1 /etc/init.d",
+            "ubus call rc list", "ubus call luci getInitList", "nft list ruleset", "logread -l 300",
             "cat /proc/loadavg", "cat /proc/stat",
             "cat /sys/class/thermal/thermal_zone0/temp", "cat /sys/class/hwmon/hwmon0/temp1_input",
             "ip -o addr", "ip route", "tailscale status", "tailscale ip -4", "wg show", "sing-box version")
