@@ -64,4 +64,14 @@ class RouterDataParsingTest {
     }
 
 
+    @Test fun findsDhcpLeaseArrayInsideNestedRpcResponse() {
+        val response = JSONObject(
+            """{"result":{"data":{"dhcp_leases":[{"ipaddr":"192.168.1.20","macaddr":"AA:BB:CC:DD:EE:FF"}]}}}"""
+        )
+        val leases = findArrayDeep(response, listOf("dhcp_leases", "leases", "results", "entries"))
+        assertEquals(1, leases.length())
+        assertEquals("192.168.1.20", leases.getJSONObject(0).getString("ipaddr"))
+    }
+
+
 }
