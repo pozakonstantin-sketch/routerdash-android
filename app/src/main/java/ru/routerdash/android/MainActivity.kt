@@ -1,5 +1,7 @@
 package ru.routerdash.android
 
+import android.annotation.SuppressLint
+
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
 import androidx.biometric.BiometricManager
@@ -7,7 +9,6 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -24,20 +25,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -56,34 +50,49 @@ import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
+import com.jcraft.jsch.UserInfo
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 
 @Composable
 private fun RouterDashIcon(index: Int, description: String?, modifier: Modifier = Modifier.size(40.dp)) {
-    val atlas = ImageBitmap.imageResource(R.drawable.routerdash_icons_atlas)
-    val cellSize = atlas.width / 4
-    Canvas(modifier.semantics { contentDescription = description.orEmpty() }) {
-        drawImage(
-            image = atlas,
-            srcOffset = IntOffset((index % 4) * cellSize, (index / 4) * cellSize),
-            srcSize = IntSize(cellSize, cellSize),
-            dstSize = IntSize(size.width.toInt(), size.height.toInt()),
-            filterQuality = FilterQuality.Medium
-        )
+    // Native vector artwork keeps the original aspect ratio at every screen density.
+    if (index == 0) {
+        Icon(painterResource(R.drawable.ic_routerdash_foreground), description, modifier = modifier)
+    } else {
+        val image = when (index) {
+            1, 14 -> Icons.Outlined.DeviceThermostat
+            2 -> Icons.Outlined.Policy
+            3 -> Icons.Outlined.Verified
+            4 -> Icons.Outlined.Storage
+            5 -> Icons.Outlined.CheckCircle
+            6 -> Icons.Outlined.Download
+            7 -> Icons.Outlined.Settings
+            8 -> Icons.Outlined.VpnKey
+            9 -> Icons.Outlined.WarningAmber
+            10 -> Icons.Outlined.Terminal
+            11 -> Icons.Outlined.Refresh
+            12 -> Icons.Outlined.Search
+            13 -> Icons.Outlined.Settings
+            else -> Icons.Outlined.CheckCircle
+        }
+        Icon(imageVector = image, contentDescription = description, modifier = modifier)
     }
 }
 
 class MainActivity : FragmentActivity() {
     private val securityPrefs by lazy { getSharedPreferences("routerdash_security", MODE_PRIVATE) }
     private val biometricUnlockSignal = androidx.compose.runtime.mutableIntStateOf(0)
+    private val pickedSyncFolderUri = androidx.compose.runtime.mutableStateOf<String?>(null)
     private var shouldAuthenticate = true
     private var promptVisible = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { RouterDashApp(biometricUnlockSignal.intValue, onEnableBiometric = { onEnabled -> enableBiometricLock(onEnabled) }) }
+        setContent { RouterDashApp(biometricUnlockSignal.intValue, pickedSyncFolderUri.value, { pickSyncFolder() }, onEnableBiometric = { onEnabled -> enableBiometricLock(onEnabled) }) }
     }
 
     override fun onStart() {
@@ -96,6 +105,33 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         if (securityPrefs.getBoolean("biometric_enabled", false)) shouldAuthenticate = true
+    }
+
+    private val syncFolderRequestCode = 0x5244
+
+    private fun pickSyncFolder() {
+        val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        // Keep the request code in the platform's supported 16-bit range.
+        startActivityForResult(intent, syncFolderRequestCode)
+    }
+
+    @SuppressLint("WrongConstant")
+    @Deprecated("Deprecated in Android API; bounded request code avoids registry overflow on affected devices")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == syncFolderRequestCode && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val grantFlags = data.flags and
+                (android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            if (grantFlags != 0) {
+                runCatching { contentResolver.takePersistableUriPermission(uri, grantFlags) }
+            }
+            pickedSyncFolderUri.value = uri.toString()
+        }
     }
 
     private fun enableBiometricLock(onEnabled: () -> Unit) {
@@ -165,18 +201,35 @@ class MainActivity : FragmentActivity() {
 }
 
 private enum class Screen(val title: String) {
-    OVERVIEW("Обзор"), NETWORK("Сеть"), DEVICES("Устройства"), STORAGE("Диски"), PACKAGES("Пакеты"), DOWNLOADS("Загрузки"), SERVICES("Службы"), VPN("VPN"), FIREWALL("Firewall"), SSH("SSH-терминал"), SYNC("Синхронизация"), LOGS("Журнал"), SETTINGS("Настройки")
+    OVERVIEW("Обзор"), NETWORK("Сеть"), DEVICES("Устройства"), STORAGE("Диски"), PACKAGES("Пакеты"), DOWNLOADS("Загрузки"), SERVICES("Службы"), VPN("VPN"), FIREWALL("Firewall"), PROCESSES("Процессы"), SSH("SSH-терминал"), SYNC("Синхронизация"), LOGS("Журнал"), SETTINGS("Настройки")
+}
+
+private fun iconIndexForScreen(screen: Screen): Int = when (screen) {
+    Screen.OVERVIEW -> 1
+    Screen.NETWORK -> 2
+    Screen.DEVICES -> 3
+    Screen.STORAGE -> 4
+    Screen.PACKAGES -> 5
+    Screen.DOWNLOADS -> 6
+    Screen.SERVICES -> 7
+    Screen.VPN -> 8
+    Screen.FIREWALL -> 9
+    Screen.PROCESSES -> 14
+    Screen.SSH -> 10
+    Screen.SYNC -> 11
+    Screen.LOGS -> 12
+    Screen.SETTINGS -> 13
 }
 private data class TrafficPoint(val rx: Long, val tx: Long)
 private data class Snapshot(
     val board: JSONObject? = null, val info: JSONObject? = null,
     val network: JSONObject? = null, val wireless: JSONObject? = null, val devices: JSONObject? = null,
-    val services: JSONObject? = null, val logs: JSONObject? = null,
-    val storage: JSONArray? = null, val storageError: String? = null,
-    val packages: JSONObject? = null, val downloads: JSONObject? = null,
+    val services: JSONObject? = null, val serviceDiagnostics: String? = null, val logs: JSONObject? = null,
+    val storage: JSONArray? = null, val storageError: String? = null,    val packages: JSONObject? = null, val downloads: JSONObject? = null,
     val vpnStatus: String? = null, val diskDetails: String? = null, val firewallRules: String? = null,
     val cpuRaw: String? = null, val networkDevices: JSONObject? = null,
     val processes: String? = null, val logsError: String? = null,
+    val loadAverageRaw: String? = null, val temperatureC: Double? = null,
     val cpuPercent: Int? = null, val rxRate: Long? = null, val txRate: Long? = null,
     val trafficHistory: List<TrafficPoint> = emptyList(),
     val cpuHistory: List<Int> = emptyList()
@@ -184,7 +237,7 @@ private data class Snapshot(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> Unit) -> Unit) {
+private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: String?, onPickSyncFolder: () -> Unit, onEnableBiometric: (() -> Unit) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("routerdash", 0) }
     val scope = rememberCoroutineScope()
@@ -207,6 +260,35 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
     var sshConnected by remember { mutableStateOf(false) }
     var sshConnecting by remember { mutableStateOf(false) }
     var sshOutput by remember { mutableStateOf("RouterDash SSH · готов к подключению\n") }
+    var sshTrustFingerprint by remember { mutableStateOf<String?>(null) }
+    var sshTrustHost by remember { mutableStateOf("") }
+    var sshTrustPort by remember { mutableIntStateOf(22) }
+    var sshTrustUser by remember { mutableStateOf("") }
+    var sshTrustPassword by remember { mutableStateOf("") }
+
+    fun connectSsh(host: String, port: Int, user: String, pass: String) {
+        scope.launch {
+            sshConnecting = true
+            try {
+                val terminal = withContext(Dispatchers.IO) {
+                    SshTerminal(context).also { it.connect(host, port, user, pass) }
+                }
+                sshSession = terminal
+                sshConnected = true
+                sshOutput += "\n[SSH] Соединение установлено: $user@$host:$port\n[SSH] Host key: ${terminal.fingerprint}\n"
+            } catch (e: UnknownSshHostKeyException) {
+                sshTrustHost = host
+                sshTrustPort = port
+                sshTrustUser = user
+                sshTrustPassword = pass
+                sshTrustFingerprint = e.fingerprint
+            } catch (e: Exception) {
+                sshOutput += "\n[SSH ERROR] ${e.message}\n"
+            } finally {
+                sshConnecting = false
+            }
+        }
+    }
 
     fun refresh(screen: Screen = selected) {
         val client = api ?: return
@@ -217,45 +299,30 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                 snapshot = withContext(Dispatchers.IO) {
                     when (screen) {
                         Screen.OVERVIEW -> snapshot.copy(
-                            board = client.call("system", "board"),
-                            info = client.call("system", "info"),
+                            board = runCatching { client.call("system", "board") }.getOrDefault(JSONObject()),
+                            info = runCatching { client.call("system", "info") }.getOrDefault(JSONObject()),
+                            loadAverageRaw = runCatching { readUbusFile(client, "/proc/loadavg") }.getOrNull()
+                                ?.takeIf { parseLoadAverage(it) != null }
+                                ?: runCatching { sshSession?.execReadOnly("cat /proc/loadavg") }.getOrNull(),
+                            temperatureC = readRouterTemperature(client, sshSession),
                             cpuRaw = runCatching { readUbusFile(client, "/proc/stat") }.getOrNull()?.takeIf { it.contains("cpu ") }
+                                ?: runCatching { sshSession?.execReadOnly("cat /proc/stat") }.getOrNull()
                                 ?: runCatching { client.execReadOnly("cat", listOf("/proc/stat")) }.getOrNull(),
                             networkDevices = client.call("luci-rpc", "getNetworkDevices"),
-                            storage = runCatching { parseDfOutput(client.execReadOnly("df", listOf("-kP"))) }.getOrNull(),
-                            vpnStatus = runCatching {
-                                client.execReadOnly("sh", listOf("-c",
-                                    "echo VPN_PROCESSES; ps | grep -E \"tailscale|sing-box|xray|openvpn|wireguard\" | grep -v grep; " +
-                                    "echo TAILSCALE_STATUS; if command -v tailscale >/dev/null 2>&1; then tailscale status 2>&1 | head -n 10; echo TAILSCALE_IP; tailscale ip -4 2>&1; fi; echo SING_BOX_VERSION; sing-box version 2>&1 | head -n 2; " +
-                                    "echo TUNNEL_INTERFACES; ip -o addr 2>/dev/null | grep -E \"tailscale|tun|wg|sing\" || true; echo VPN_PROCESS_STATS; top -bn1 2>/dev/null | head -n 25"))
-                            }.getOrDefault("Не удалось получить состояние VPN")
+                            storage = readOverviewMounts(client, sshSession),
+                            vpnStatus = readVpnDiagnostics(client, sshSession)
                         )
                         Screen.NETWORK -> {
                             val ifaceDump = client.call("network.interface", "dump")
-                            val radios = client.call("luci-rpc", "getWirelessDevices")
-                            // Enrich each AP interface with associated stations, matching LuCI's iwinfo calls.
-                            radios.keys().asSequence().toList().forEach { radioKey ->
-                                val radio = radios.optJSONObject(radioKey) ?: return@forEach
-                                val interfaces = radio.optJSONArray("interfaces") ?: return@forEach
-                                for (index in 0 until interfaces.length()) {
-                                    val wifiIface = interfaces.optJSONObject(index) ?: continue
-                                    val ifname = wifiIface.optString("ifname")
-                                    if (ifname.isBlank()) continue
-                                    runCatching {
-                                        val assoc = client.call("iwinfo", "assoclist", JSONObject().put("device", ifname))
-                                        wifiIface.put("associations", assoc.optJSONArray("results") ?: JSONArray())
-                                    }.onFailure {
-                                        wifiIface.put("associations", JSONArray())
-                                        wifiIface.put("association_error", it.message ?: "Недоступно")
-                                    }
-                                }
-                            }
+                            val radios = readWirelessDevices(client)
                             snapshot.copy(network = ifaceDump, wireless = radios)
                         }
                         Screen.DEVICES -> {
                             val leases = runCatching { client.call("luci-rpc", "getDHCPLeases") }.getOrDefault(JSONObject())
-                            val leaseArray = findArray(leases, listOf("dhcp_leases", "leases", "results", "entries"))
-                            val arpRaw = runCatching { readUbusFile(client, "/proc/net/arp") }.getOrNull().orEmpty()
+                            val leaseArray = findArrayDeep(leases, listOf("dhcp_leases", "leases", "results", "entries"))
+                            val arpRaw = runCatching { readUbusFile(client, "/proc/net/arp") }.getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: runCatching { sshSession?.execReadOnly("cat /proc/net/arp") }.getOrNull().orEmpty()
                             val arp = JSONArray()
                             arpRaw.lineSequence().drop(1).forEach { row ->
                                 val fields = row.trim().split(Regex("\\s+"))
@@ -265,7 +332,8 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                             }
                             val combined = JSONObject().put("dhcp_leases", leaseArray)
                                 .put("arp_entries", arp)
-                            snapshot.copy(devices = combined)
+                            val radios = readWirelessDevices(client)
+                            snapshot.copy(devices = combined, wireless = radios)
                         }
                         Screen.STORAGE -> {
                             val failures = mutableListOf<String>()
@@ -289,6 +357,9 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                                 mounts = runCatching { parseProcMounts(readUbusFile(client, "/proc/mounts").orEmpty()) }
                                     .onFailure { failures += "/proc/mounts: ${it.message}" }.getOrDefault(JSONArray())
                             }
+                            // SSH fallback is only used after an explicit connection in the SSH screen.
+                            val sshDf = runCatching { sshSession?.execReadOnly("df -kP") }.getOrNull().orEmpty()
+                            if (mounts.length() == 0 && sshDf.isNotBlank()) mounts = parseDfOutput(sshDf)
                             // Match LuCI's own storage page: system.info provides root and tmp
                             // capacities in KiB, while luci.getMountPoints provides mounted volumes in bytes.
                             runCatching {
@@ -307,26 +378,156 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                                     }
                                 }
                             }
-                            val diagnostic = if (mounts.length() == 0)
-                                failures.joinToString("\n").ifBlank { "Роутер не вернул список файловых систем." }
-                            else null
-                            val diskDetails = runCatching { client.execReadOnly("sh", listOf("-c", "echo BLOCK_INFO; block info 2>/dev/null; echo BLOCK_DEVICES; ls /sys/block; echo BLOCK_SIZES_SECTORS; cat /sys/block/*/size 2>/dev/null; echo DISK_STATS; cat /proc/diskstats; echo MOUNTS; grep -E \"/mnt|/overlay|/rom\" /proc/mounts; echo DF; df -h")) }.getOrDefault("Диагностика дисков недоступна")
+                            fun readDiagnostic(label: String, command: String, args: List<String> = emptyList(), sshCommand: String = command + if (args.isEmpty()) "" else " " + args.joinToString(" ")): String {
+                                val rpc = runCatching { client.execReadOnly(command, args) }
+                                if (rpc.isSuccess && rpc.getOrNull().orEmpty().isNotBlank()) return rpc.getOrThrow()
+                                val ssh = runCatching { sshSession?.execReadOnly(sshCommand) }
+                                val sshOutput = ssh.getOrNull().orEmpty()
+                                if (sshOutput.isNotBlank()) return sshOutput
+                                val reason = rpc.exceptionOrNull()?.message ?: "пустой ответ"
+                                failures += "$label: $reason" + (ssh.exceptionOrNull()?.message?.let { "; SSH: $it" } ?: "")
+                                return "Недоступно: $reason"
+                            }
+                            val mountOutput = readDiagnostic("mount", "mount")
+                            val mountedPaths = parseMountCommandOutput(mountOutput)
+                            val knownMounts = (0 until mounts.length()).mapNotNull { mounts.optJSONObject(it)?.optString("mount") }.toSet()
+                            for (mountIndex in 0 until mountedPaths.length()) {
+                                val item = mountedPaths.optJSONObject(mountIndex) ?: continue
+                                if (item.optString("mount") !in knownMounts) mounts.put(item)
+                            }
+                            val blockInfo = readDiagnostic("block info", "block", listOf("info"))
+                            val deviceList = readDiagnostic("ls /dev", "ls", listOf("-l", "/dev"))
+                            val sysBlock = readDiagnostic("ls /sys/block", "ls", listOf("-1", "/sys/block"))
+                            val diskStats = readDiagnostic("/proc/diskstats", "cat", listOf("/proc/diskstats"))
+                            val dfHuman = readDiagnostic("df -h", "df", listOf("-h"))
+                            // Always merge df metrics, even when LuCI returned only root/tmp.
+                            val dfOutput = readDiagnostic("df -kP (метрики файловых систем)", "df", listOf("-kP"))
+                            val dfRows = if (dfOutput.startsWith("Недоступно:")) JSONArray() else parseDfOutput(dfOutput)
+                            val mountIndexes = mutableMapOf<String, Int>()
+                            for (index in 0 until mounts.length()) {
+                                val path = mounts.optJSONObject(index)?.optString("mount").orEmpty()
+                                if (path.isNotBlank()) mountIndexes[path] = index
+                            }
+                            for (index in 0 until dfRows.length()) {
+                                val row = dfRows.optJSONObject(index) ?: continue
+                                val path = row.optString("mount")
+                                val existingIndex = mountIndexes[path]
+                                if (existingIndex == null) {
+                                    mounts.put(row)
+                                    mountIndexes[path] = mounts.length() - 1
+                                } else {
+                                    val existing = mounts.optJSONObject(existingIndex) ?: JSONObject()
+                                    listOf("device", "size", "used", "avail").forEach { key ->
+                                        if (row.has(key)) existing.put(key, row.opt(key))
+                                    }
+                                    mounts.put(existingIndex, existing)
+                                }
+                            }
+                            val knownAfterMerge = (0 until mounts.length()).mapNotNull { mounts.optJSONObject(it)?.optString("mount") }.toSet()
+                            if ("/mnt/sda" !in knownAfterMerge && "/mnt/sda1" !in knownAfterMerge) {
+                                failures += "SSD /mnt/sda не обнаружен среди точек монтирования."
+                            }
+                            val diagnostic = failures.joinToString("\n").ifBlank { null }
+                            val diskDetails = buildString {
+                                append("BLOCK INFO\n"); append(blockInfo)
+                                append("\n\nФИЗИЧЕСКИЕ УСТРОЙСТВА\n"); append(deviceList)
+                                append("\n\nРАЗДЕЛЫ /SYS/BLOCK\n"); append(sysBlock)
+                                append("\n\nDISKSTATS\n"); append(diskStats)
+                                append("\n\nMOUNT\n"); append(mountOutput.ifBlank { "Нет данных" })
+                                append("\n\nDF -H\n"); append(dfHuman)
+                            }
                             snapshot.copy(storage = mounts, storageError = diagnostic, diskDetails = diskDetails)
                         }
                         Screen.PACKAGES -> snapshot.copy(packages = client.call("rpc-sys", "packagelist"))
                         Screen.DOWNLOADS -> snapshot.copy(downloads = client.aria2Overview())
-                        Screen.FIREWALL -> snapshot.copy(firewallRules = runCatching { client.execReadOnly("sh", listOf("-c", "echo UCI_FIREWALL; uci show firewall 2>/dev/null; echo NFT_RULESET; nft list ruleset 2>/dev/null | head -n 260")) }.getOrDefault("Не удалось прочитать правила firewall"))
-                        Screen.VPN -> snapshot.copy(vpnStatus = client.execReadOnly("sh", listOf("-c",
-                            "echo VPN_PROCESSES; ps | grep -E \"tailscale|sing-box|xray|openvpn|wireguard\" | grep -v grep; " +
-                            "echo TAILSCALE_STATUS; if command -v tailscale >/dev/null 2>&1; then tailscale status 2>&1 | head -n 30; echo TAILSCALE_IP; tailscale ip -4 2>&1; fi; echo SING_BOX_VERSION; sing-box version 2>&1 | head -n 2; " +
-                            "echo TUNNEL_INTERFACES; ip -o addr 2>/dev/null | grep -E \"tailscale|tun|wg|sing\" || true; " +
-                            "echo VPN_PROCESS_STATS; top -bn1 2>/dev/null | head -n 25; echo ROUTES; ip route 2>/dev/null | head -n 15; echo VPN_LOGS; logread 2>/dev/null | grep -iE \"tailscale|sing-box|vless|wireguard|openvpn\" | tail -n 25 || true")))
-                        Screen.SERVICES -> snapshot.copy(
-                            services = client.call("rc", "list"),
-                            processes = runCatching { client.execReadOnly("top", listOf("-bn1")) }.getOrDefault("") +
-                                "\n--ROUTERDASH-PS--\n" +
-                                runCatching { client.execReadOnly("ps", listOf("-o", "pid,comm,rss")) }.getOrDefault("")
-                        )
+                        Screen.FIREWALL -> {
+                            // Use rpcd UCI API and invoke nft directly. Never pass arbitrary shell
+                            // text to file.exec: a shell executable in a read ACL is a security risk.
+                            val uciResult = runCatching {
+                                client.call("uci", "get", JSONObject().put("config", "firewall")).toString(2)
+                            }
+                            val nftRpc = runCatching { client.execReadOnly("nft", listOf("list", "ruleset")) }
+                            val nftSsh = if (nftRpc.isFailure || nftRpc.getOrNull().isNullOrBlank()) {
+                                runCatching { sshSession?.execReadOnly("nft list ruleset") }.getOrNull()
+                            } else null
+                            val nftText = nftRpc.getOrNull()?.takeIf { it.isNotBlank() }
+                                ?: nftSsh?.takeIf { it.isNotBlank() }
+                            val statusResult = if (nftText.isNullOrBlank()) runCatching {
+                                client.call("firewall", "status").toString(2)
+                            } else Result.success("")
+                            val firewallText = buildString {
+                                append("UCI_FIREWALL\n")
+                                append(uciResult.getOrElse { "Ошибка чтения UCI firewall: ${it.message}" })
+                                append("\nNFT_RULESET\n")
+                                append(nftText ?: run {
+                                    val status = statusResult.getOrNull().orEmpty()
+                                    if (status.isNotBlank()) "nft недоступен через RPC и SSH. Статус firewall:\n$status"
+                                    else "Ошибка чтения nftables: ${nftRpc.exceptionOrNull()?.message ?: "нет данных"}"
+                                })
+                            }
+                            snapshot.copy(firewallRules = firewallText)
+                        }
+                        Screen.VPN -> snapshot.copy(vpnStatus = readVpnDiagnostics(client, sshSession))
+                        Screen.SERVICES, Screen.PROCESSES -> {
+                            // /etc/init.d is the authoritative inventory; ubus supplies runtime state.
+                            val serviceFailures = mutableListOf<String>()
+                            val rcRpc = runCatching { client.call("rc", "list") }
+                            val rcSsh = if (rcRpc.isFailure || rcRpc.getOrNull()?.length() == 0) {
+                                runCatching { sshSession?.execReadOnly("ubus call rc list")?.let(::JSONObject) }.getOrNull()
+                            } else null
+                            val rcServices = rcRpc.getOrNull()?.takeIf { it.length() > 0 } ?: rcSsh ?: JSONObject()
+                            if (rcServices.length() == 0) {
+                                serviceFailures += "rc.list: ${rcRpc.exceptionOrNull()?.message ?: "пустой ответ"}" +
+                                    (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
+                            }
+                            val initRpc = runCatching { client.call("luci", "getInitList") }
+                            // Some rpcd builds return an empty object instead of an error when the
+                            // init-list method is unavailable. Treat that as a failed inventory and
+                            // try the read-only SSH ubus fallback, just as we do for rc.list.
+                            val initRpcValue = initRpc.getOrNull()
+                            val initSsh = if (initRpc.isFailure || initRpcValue == null || initRpcValue.length() == 0) {
+                                runCatching { sshSession?.execReadOnly("ubus call luci getInitList")?.let(::JSONObject) }.getOrNull()
+                            } else null
+                            val initServices = initRpcValue?.takeIf { it.length() > 0 } ?: initSsh
+                            if (initServices == null || initServices.length() == 0) {
+                                serviceFailures += "luci.getInitList: ${initRpc.exceptionOrNull()?.message ?: "пустой ответ"}" +
+                                    (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
+                            }
+                            val initNames = runCatching {
+                                client.execReadOnly("ls", listOf("-1", "/etc/init.d"))
+                                    .lineSequence().map { it.trim() }
+                                    .filter { it.matches(Regex("[A-Za-z0-9_.-]+")) }.toList()
+                            }.onFailure { serviceFailures += "ls /etc/init.d: ${it.message}" }
+                                .getOrDefault(emptyList())
+                            val sshInitNames = runCatching { sshSession?.execReadOnly("ls -1 /etc/init.d") }.getOrNull().orEmpty()
+                                .lineSequence().map { it.trim() }
+                                .filter { it.matches(Regex("[A-Za-z0-9_.-]+")) }.toList()
+                            val mergedServices = normalizeServiceInventory(rcServices, initServices)
+                            (initNames + sshInitNames).distinct().forEach { name ->
+                                if (!mergedServices.has(name)) mergedServices.put(name, JSONObject())
+                            }
+                            val serviceNames = mergedServices.keys().asSequence().toList().toSet()
+                            val topResult = runCatching { client.execReadOnly("top", listOf("-b", "-n", "1")) }
+                            val topRpc = topResult.getOrNull()?.takeIf { it.isNotBlank() }
+                                ?: runCatching { client.execReadOnly("busybox", listOf("top", "-b", "-n", "1")) }.getOrNull()
+                            val topSsh = if (topRpc.isNullOrBlank()) runCatching { sshSession?.execReadOnly("top -b -n 1") }.getOrNull() else null
+                            val topText = topRpc?.takeIf { it.isNotBlank() } ?: topSsh?.takeIf { it.isNotBlank() }
+                                ?: "Не удалось получить top: ${topResult.exceptionOrNull()?.message ?: "file.exec недоступен"}" +
+                                    if (sshSession == null) ". Подключи SSH в соответствующем разделе для получения процессов." else ""
+                            val psRpc = runCatching { client.execReadOnly("ps", listOf("-o", "pid,comm,rss")) }
+                                .recoverCatching { client.execReadOnly("ps") }
+                                .recoverCatching { client.execReadOnly("ps", listOf("w")) }.getOrNull()
+                            val psSsh = if (psRpc.isNullOrBlank()) runCatching { sshSession?.execReadOnly("ps -o pid,comm,rss") }.getOrNull() else null
+                            val psText = psRpc?.takeIf { it.isNotBlank() } ?: psSsh?.takeIf { it.isNotBlank() }
+                                ?: "Не удалось получить список процессов ps."
+                            val processOutput = topText + "\n--ROUTERDASH-PS--\n" + psText
+                            val serviceDiagnostics = buildList {
+                                if (initNames.isEmpty() && sshInitNames.isEmpty()) add("Полный список /etc/init.d недоступен через LuCI RPC. Подключи SSH в разделе «SSH-терминал», чтобы получить полный инвентарь без изменения ACL.")
+                                if (serviceNames.size < 10) add("Получено только ${serviceNames.size} имён служб; ожидается полный системный список.")
+                                addAll(serviceFailures)
+                            }.joinToString("\n").ifBlank { null }
+                            snapshot.copy(services = mergedServices, serviceDiagnostics = serviceDiagnostics, processes = processOutput)
+                        }
                         Screen.LOGS -> {
                             val args = JSONObject().put("lines", 300)
                             val failures = mutableListOf<String>()
@@ -339,9 +540,18 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                                     .getOrDefault(JSONObject().put("log", JSONArray()))
                             }
                             if (logs.optJSONArray("log")?.length() == 0) {
-                                logs = runCatching { parseLogReadOutput(client.execReadOnly("logread", listOf("-l", "300"))) }
-                                    .onFailure { failures += "logread: ${it.message}" }
-                                    .getOrDefault(JSONObject().put("log", JSONArray()))
+                                val rpcLog = runCatching { client.execReadOnly("logread", listOf("-l", "300")) }
+                                val sshLog = if (rpcLog.isFailure || rpcLog.getOrNull().isNullOrBlank()) {
+                                    runCatching { sshSession?.execReadOnly("logread -l 300") }.getOrNull()
+                                } else null
+                                val logText = rpcLog.getOrNull()?.takeIf { it.isNotBlank() }
+                                    ?: sshLog?.takeIf { it.isNotBlank() }
+                                logs = if (logText != null) parseLogReadOutput(logText)
+                                    else {
+                                        failures += "logread: ${rpcLog.exceptionOrNull()?.message ?: "пустой ответ"}" +
+                                            (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
+                                        JSONObject().put("log", JSONArray())
+                                    }
                             }
                             val hasEntries = (logs.optJSONArray("log")?.length() ?: 0) > 0
                             snapshot.copy(logs = logs,
@@ -445,8 +655,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                 runCatching { sshSession?.readAvailable().orEmpty() }.getOrDefault("")
             }
             if (chunk.isNotEmpty()) sshOutput = (sshOutput + chunk).takeLast(24000)
-            delay(250)
-        }
+            delay(250)        }
     }
 
     LaunchedEffect(connected, selected, refreshIntervalSeconds) {
@@ -539,6 +748,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                                 Screen.PACKAGES to 5,
                                 Screen.DOWNLOADS to 6,
                                 Screen.SERVICES to 7,
+                                Screen.PROCESSES to 14,
                                 Screen.VPN to 8,
                                 Screen.FIREWALL to 9,
                                 Screen.SSH to 10,
@@ -567,7 +777,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        RouterDashIcon(selected.ordinal + 1, selected.title, Modifier.size(56.dp))
+                        RouterDashIcon(iconIndexForScreen(selected), selected.title, Modifier.size(56.dp))
                         Text(selected.title, style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold)
                     }
@@ -584,7 +794,8 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                         Screen.STORAGE -> StorageScreen(snapshot.storage, snapshot.storageError, snapshot.diskDetails) { refresh(Screen.STORAGE) }
                         Screen.PACKAGES -> PackagesScreen(snapshot.packages) { refresh(Screen.PACKAGES) }
                         Screen.DOWNLOADS -> DownloadsScreen(snapshot.downloads, api) { refresh(Screen.DOWNLOADS) }
-                        Screen.SERVICES -> ServicesScreen(snapshot.services, snapshot.processes, api) { refresh(Screen.SERVICES) }
+                        Screen.SERVICES -> ServicesScreen(snapshot.services, snapshot.processes, snapshot.serviceDiagnostics, api) { refresh(Screen.SERVICES) }
+                        Screen.PROCESSES -> ProcessesScreen(snapshot.processes) { refresh(Screen.PROCESSES) }
                         Screen.VPN -> VpnScreen(snapshot.vpnStatus) { refresh(Screen.VPN) }
                         Screen.FIREWALL -> FirewallScreen(snapshot.firewallRules) { refresh(Screen.FIREWALL) }
                         Screen.SYNC -> SyncScreen(
@@ -592,22 +803,14 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                             ssh = sshSession,
                             sshHostDefault = runCatching { URI(url).host ?: "192.168.1.1" }.getOrDefault("192.168.1.1"),
                             sshUserDefault = username,
-                            onOpenSsh = { selected = Screen.SSH }
+                            onOpenSsh = { selected = Screen.SSH },
+                            pickedFolderUri = pickedSyncFolderUri,
+                            onPickFolder = onPickSyncFolder
                         )
                         Screen.SSH -> SshScreen(
                             host = runCatching { URI(url).host ?: "192.168.1.1" }.getOrDefault("192.168.1.1"),
                             defaultUser = username, connected = sshConnected, connecting = sshConnecting, output = sshOutput,
-                            onConnect = { host, port, user, pass ->
-                                scope.launch {
-                                    sshConnecting = true
-                                    try {
-                                        val terminal = withContext(Dispatchers.IO) { SshTerminal(context).also { it.connect(host, port, user, pass) } }
-                                        sshSession = terminal; sshConnected = true
-                                        sshOutput += "\n[SSH] Соединение установлено: $user@$host:$port\n[SSH] Host key: ${terminal.fingerprint}\n"
-                                    } catch (e: Exception) { sshOutput += "\n[SSH ERROR] ${e.message}\n" }
-                                    finally { sshConnecting = false }
-                                }
-                            },
+                            onConnect = { host, port, user, pass -> connectSsh(host, port, user, pass) },
                             onSend = { command -> scope.launch {
                                 try { withContext(Dispatchers.IO) { sshSession?.send(command) }; sshOutput += "\n$ $command\n" }
                                 catch (e: Exception) { sshOutput += "\n[SSH ERROR] ${e.message}\n" }
@@ -641,11 +844,11 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                         val destinations = listOf(
                             Screen.OVERVIEW to 1,
                             Screen.NETWORK to 2,
-                            Screen.DEVICES to 3,
-                            Screen.STORAGE to 4,
+                            Screen.DEVICES to 3,                            Screen.STORAGE to 4,
                             Screen.PACKAGES to 5,
                             Screen.DOWNLOADS to 6,
                             Screen.SERVICES to 7,
+                            Screen.PROCESSES to 14,
                             Screen.VPN to 8,
                             Screen.FIREWALL to 9,
                             Screen.SSH to 10,
@@ -676,6 +879,45 @@ private fun RouterDashApp(biometricUnlockSignal: Int, onEnableBiometric: (() -> 
                     }
                 }
             }
+        }
+        if (sshTrustFingerprint != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    sshTrustFingerprint = null
+                    sshTrustPassword = ""
+                    sshOutput += "\n[SSH] Подключение отменено: ключ хоста не подтверждён.\n"
+                },
+                title = { Text("Доверять SSH-хосту?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Это первый вход на $sshTrustHost:$sshTrustPort. Сверь отпечаток ключа с доверенным источником перед подтверждением.")
+                        Text("SHA256 fingerprint", style = MaterialTheme.typography.labelMedium)
+                        Text(sshTrustFingerprint.orEmpty(), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        Text("Пароль SSH не будет отправлен до подтверждения этого ключа.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val approvedFingerprint = sshTrustFingerprint ?: return@TextButton
+                        context.getSharedPreferences("routerdash_ssh_hosts", 0).edit()
+                            .putString("$sshTrustHost:$sshTrustPort", approvedFingerprint).apply()
+                        val host = sshTrustHost
+                        val port = sshTrustPort
+                        val user = sshTrustUser
+                        val pass = sshTrustPassword
+                        sshTrustFingerprint = null
+                        sshTrustPassword = ""
+                        connectSsh(host, port, user, pass)
+                    }) { Text("Доверять") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        sshTrustFingerprint = null
+                        sshTrustPassword = ""
+                        sshOutput += "\n[SSH] Подключение отменено: ключ хоста не подтверждён.\n"
+                    }) { Text("Отмена") }
+                }
+            )
         }
     }
 }
@@ -796,7 +1038,12 @@ private fun OverviewScreen(s: Snapshot) {
     val used = (total - available).coerceAtLeast(0L)
     val ramPercent = if (total > 0L) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
     val uptime = info?.optLong("uptime")?.let { duration(it) } ?: "—"
-    val load = info?.optJSONArray("load")?.optLong(0)?.let { String.format("%.2f", it / 1000.0) } ?: "—"
+    val loadValues = info?.optJSONArray("load")
+    val load = parseLoadAverage(s.loadAverageRaw) ?: if (loadValues != null && loadValues.length() >= 3) {
+        (0..2).joinToString(" / ") { index ->
+            String.format(java.util.Locale.US, "%.2f", loadValues.optLong(index) / 65536.0)
+        }
+    } else "—"
     val hostname = board?.optString("hostname", "OpenWrt")?.ifBlank { "OpenWrt" } ?: "OpenWrt"
     val model = board?.optString("model", "Маршрутизатор")?.ifBlank { "Маршрутизатор" } ?: "Маршрутизатор"
     val cpu = s.cpuPercent
@@ -827,7 +1074,7 @@ private fun OverviewScreen(s: Snapshot) {
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        userScrollEnabled = false,
+        userScrollEnabled = true,
         contentPadding = PaddingValues(horizontal = 3.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -835,8 +1082,7 @@ private fun OverviewScreen(s: Snapshot) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             RouterStatusHero(hostname, model, health, healthColor, uptime)
         }
-        item {
-            GaugeCard("CPU", cpu?.let { "$it%" } ?: "—",
+        item {            GaugeCard("CPU", cpu?.let { "$it%" } ?: "—",
                 (cpu ?: 0) / 100f, "Процессор",
                 accent = androidx.compose.ui.graphics.Color(0xFFFF8A3D))
         }
@@ -856,6 +1102,21 @@ private fun OverviewScreen(s: Snapshot) {
                         androidx.compose.ui.graphics.Color(0xFFB58CFF), Modifier.weight(0.8f))
                 }
             }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            InfoCard("История загрузки процессора · последние 48 измерений") {
+                CpuHistoryChart(s.cpuHistory)
+                Text(
+                    if (s.cpuHistory.isEmpty()) "Собираем первые измерения CPU. График появится после второго обновления."
+                    else "Текущая загрузка: ${s.cpuHistory.last()}% · собрано измерений: ${s.cpuHistory.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        item {
+            DashboardMiniCard("Температура CPU", s.temperatureC?.let { String.format(java.util.Locale.US, "%.1f °C", it) } ?: "Нет датчика",
+                "Датчик thermal/hwmon", androidx.compose.ui.graphics.Color(0xFFFFB454), Icons.Outlined.DeviceThermostat)
         }
         item {
             DashboardMiniCard("Диск / overlay", if (diskPercent >= 0) "${diskPercent}%" else "—",
@@ -1231,8 +1492,7 @@ private fun DevicesScreen(result: JSONObject?, wireless: JSONObject?) {
             }
         }
         merged.values.sortedWith(compareBy<Device> {
-            it.hostname == "Неизвестное устройство" || it.hostname == "Wi-Fi клиент"
-        }.thenBy { it.hostname })
+            it.hostname == "Неизвестное устройство" || it.hostname == "Wi-Fi клиент"        }.thenBy { it.hostname })
     }
     LazyColumn(contentPadding = PaddingValues(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         item {
@@ -1339,19 +1599,107 @@ private fun findArray(root: JSONObject?, keys: List<String>): JSONArray {
     return JSONArray()
 }
 
-private fun findArrayDeep(root: Any?, keys: List<String>, depth: Int = 0): JSONArray {
+internal fun findArrayDeep(root: Any?, keys: List<String>, depth: Int = 0): JSONArray {
     if (depth > 8 || root == null) return JSONArray()
-    if (root is JSONArray) return root
-    if (root is JSONObject) {
-        keys.forEach { key -> root.optJSONArray(key)?.let { return it } }
-        val iterator = root.keys()
-        while (iterator.hasNext()) {
-            val value = root.opt(iterator.next())
-            val found = findArrayDeep(value, keys, depth + 1)
-            if (found.length() > 0) return found
+    when (root) {
+        is JSONObject -> {
+            // Prefer arrays stored under explicitly requested keys. Unrelated arrays
+            // such as "items" must never be mistaken for leases, logs or mount points.
+            for (key in keys) {
+                when (val candidate = root.opt(key)) {
+                    is JSONArray -> if (candidate.length() > 0) return candidate
+                    is JSONObject -> {
+                        val nested = findArrayDeep(candidate, keys, depth + 1)
+                        if (nested.length() > 0) return nested
+                    }
+                }
+            }
+            val iterator = root.keys()
+            while (iterator.hasNext()) {
+                val value = root.opt(iterator.next())
+                val nested = when (value) {
+                    is JSONObject -> findArrayDeep(value, keys, depth + 1)
+                    is JSONArray -> {
+                        var found = JSONArray()
+                        for (index in 0 until value.length()) {
+                            val item = value.opt(index)
+                            if (item is JSONObject || item is JSONArray) {
+                                found = findArrayDeep(item, keys, depth + 1)
+                                if (found.length() > 0) break
+                            }
+                        }
+                        found
+                    }
+                    else -> JSONArray()
+                }
+                if (nested.length() > 0) return nested
+            }
+        }
+        is JSONArray -> {
+            for (index in 0 until root.length()) {
+                val item = root.opt(index)
+                if (item is JSONObject || item is JSONArray) {
+                    val nested = findArrayDeep(item, keys, depth + 1)
+                    if (nested.length() > 0) return nested
+                }
+            }
         }
     }
     return JSONArray()
+}
+
+private fun readOverviewMounts(api: RouterApi, ssh: SshTerminal?): JSONArray {
+    var mounts = runCatching { normalizeMounts(api.callArray("luci", "getMountPoints")) }
+        .getOrDefault(JSONArray())
+    if (mounts.length() == 0) {
+        mounts = runCatching {
+            normalizeMounts(findArrayDeep(api.call("luci", "getMountPoints"),
+                listOf("mounts", "mount_points", "mountpoints", "results", "entries", "data")))
+        }.getOrDefault(JSONArray())
+    }
+
+    val rpcDf = runCatching { parseDfOutput(api.execReadOnly("df", listOf("-kP"))) }.getOrNull()
+    val dfRows = rpcDf?.takeIf { it.length() > 0 } ?: runCatching {
+        ssh?.execReadOnly("df -kP")?.let(::parseDfOutput)
+    }.getOrNull() ?: JSONArray()
+    val merged = mergeMountMetrics(mounts, dfRows)
+    if (merged.length() > 0) return merged
+
+    val rpcMounts = runCatching {
+        parseProcMounts(readUbusFile(api, "/proc/mounts").orEmpty())
+    }.getOrDefault(JSONArray())
+    if (rpcMounts.length() > 0) return rpcMounts
+    return runCatching { ssh?.execReadOnly("cat /proc/mounts")?.let(::parseProcMounts) }
+        .getOrNull() ?: JSONArray()
+}
+
+internal fun mergeMountMetrics(mounts: JSONArray, metrics: JSONArray): JSONArray {
+    val merged = JSONArray()
+    val indexes = mutableMapOf<String, Int>()
+
+    fun add(row: JSONObject, updateExisting: Boolean) {
+        val mount = row.optString("mount")
+        if (mount.isBlank()) return
+        val existingIndex = indexes[mount]
+        if (existingIndex == null) {
+            merged.put(JSONObject(row.toString()))
+            indexes[mount] = merged.length() - 1
+        } else if (updateExisting) {
+            val existing = merged.optJSONObject(existingIndex) ?: JSONObject()
+            listOf("device", "size", "used", "avail").forEach { key ->
+                if (row.has(key)) existing.put(key, row.opt(key))
+            }
+            merged.put(existingIndex, existing)
+        }
+    }
+
+    for (index in 0 until mounts.length()) {
+        mounts.optJSONObject(index)?.let { add(it, updateExisting = false) }
+    }
+    for (index in 0 until metrics.length()) {
+        metrics.optJSONObject(index)?.let { add(it, updateExisting = true) }
+    }
+    return merged
 }
 
 private fun normalizeMounts(source: JSONArray): JSONArray {
@@ -1393,6 +1741,21 @@ private fun parseDfOutput(output: String): JSONArray {
     return rows
 }
 
+private fun parseMountCommandOutput(output: String): JSONArray {
+    val rows = JSONArray()
+    val seen = mutableSetOf<String>()
+    output.lineSequence().forEach { line ->
+        val match = Regex("^(.+?) on (.+?) type ").find(line.trim()) ?: return@forEach
+        val device = match.groupValues[1].trim()
+        val mount = match.groupValues[2].trim()
+        if (mount.startsWith("/") && seen.add(mount)) {
+            rows.put(JSONObject().put("device", device).put("mount", mount)
+                .put("size", 0L).put("used", 0L).put("avail", 0L))
+        }
+    }
+    return rows
+}
+
 private fun parseProcMounts(output: String): JSONArray {
     val rows = JSONArray()
     val seen = mutableSetOf<String>()
@@ -1417,7 +1780,6 @@ private fun normalizeLogResponse(response: JSONObject): JSONObject {
     if (text.isNotBlank()) return parseLogReadOutput(text)
     return JSONObject().put("log", entries)
 }
-
 private fun normalizeLogRows(source: JSONArray): JSONArray {
     val entries = JSONArray()
     for (index in 0 until source.length()) {
@@ -1429,19 +1791,28 @@ private fun normalizeLogRows(source: JSONArray): JSONArray {
     return entries
 }
 
-private fun parseLogReadOutput(output: String): JSONObject {
+internal fun parseLogReadOutput(output: String): JSONObject {
     val entries = JSONArray()
     output.lineSequence().filter { it.isNotBlank() }.forEach { entries.put(parseLogLine(it)) }
     return JSONObject().put("log", entries)
 }
 
-private fun parseLogLine(line: String): JSONObject {
+internal fun parseLogLine(line: String): JSONObject {
+    // logread commonly emits "daemon.err"/"daemon.warn"; kernel messages may use <0>..<7>.
+    val syslogSeverity = Regex("<([0-7])>").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
     val priority = when {
-        line.contains(" error", true) || line.contains(" failed", true) || line.contains(" denied", true) -> "error"
-        line.contains(" warn", true) -> "warning"
+        syslogSeverity != null && syslogSeverity <= 3 -> "error"
+        syslogSeverity == 4 -> "warning"
+        syslogSeverity != null -> "info"
+        Regex("""(?:^|[\s.])(?:emerg|panic|alert|crit|critical|err|error|failed|denied)(?:[\s:.,\[]|$)""")
+            .containsMatchIn(line.lowercase()) -> "error"
+        Regex("""(?:^|[\s.])(?:warn|warning)(?:[\s:.,\[]|$)""")
+            .containsMatchIn(line.lowercase()) -> "warning"
         else -> "info"
     }
-    val timestamp = Regex("^(\\w{3}\\s+\\d+\\s+[\\d:]+)").find(line)?.value.orEmpty()
+    val timestamp = Regex(
+        """^(?:[A-Za-z]{3}\s+)?[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d{4})?"""
+    ).find(line)?.value.orEmpty()
     return JSONObject().put("msg", line).put("time", timestamp).put("priority", priority)
 }
 
@@ -1475,11 +1846,11 @@ private fun serviceDescription(name: String): String {
     }
 }
 
-private fun processUsage(output: String?, service: String): Pair<String, String>? {
+internal fun processUsage(output: String?, service: String): Pair<String, String>? {
     if (output.isNullOrBlank()) return null
     val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
     val topLines = sections.first().lines()
-    val header = topLines.firstOrNull { it.contains("PID") && it.contains("%CPU") }
+    val header = topLines.firstOrNull { it.contains("PID") && (it.contains("%CPU") || it.contains("CPU%")) }
     var cpuValue = "—"
     if (header != null) {
         val columns = header.trim().split(Regex("\\s+"))
@@ -1616,8 +1987,7 @@ private fun DownloadsScreen(result: JSONObject?, api: RouterApi?, onRefresh: () 
         val rows = mutableListOf<Pair<String, JSONObject>>()
         listOf("active", "waiting", "stopped").forEach { key ->
             val array = result?.optJSONArray(key) ?: return@forEach
-            for (i in 0 until array.length()) {
-                val task = array.optJSONObject(i) ?: continue
+            for (i in 0 until array.length()) {                val task = array.optJSONObject(i) ?: continue
                 rows += (if (key == "active") "active" else if (key == "waiting") "waiting" else task.optString("status", "stopped")) to task
             }
         }
@@ -1689,7 +2059,7 @@ private fun DownloadsScreen(result: JSONObject?, api: RouterApi?, onRefresh: () 
 }
 
 @Composable
-private fun ServicesScreen(result: JSONObject?, processes: String?, api: RouterApi?, onRefresh: () -> Unit) {
+private fun ServicesScreen(result: JSONObject?, processes: String?, diagnostics: String?, api: RouterApi?, onRefresh: () -> Unit) {
     val names = result?.keys()?.asSequence()?.toList()?.sorted() ?: emptyList()
     val scope = rememberCoroutineScope()
     var busyService by remember { mutableStateOf<String?>(null) }
@@ -1735,10 +2105,17 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, api: RouterA
                     Icon(Icons.Outlined.Refresh, contentDescription = "Обновить список")
                 }
             }
+            Text("${names.size} служб получено", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (message != null) Text(message!!, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
         }
-        if (names.isEmpty()) item { EmptyState("Нет данных о службах. Проверь доступ к ubus rc.list.") }
+        if (!diagnostics.isNullOrBlank()) item {
+            InfoCard("Неполный список служб") {
+                Text(diagnostics, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (names.isEmpty()) item { EmptyState("Нет данных о службах. Проверь доступ к ubus rc.list и file.exec.") }
         else items(names) { name ->
             val service = result?.optJSONObject(name) ?: JSONObject()
             val hasRuntimeState = service.has("running")
@@ -1751,7 +2128,7 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, api: RouterA
                         color = if (running) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold)
                 }
-                InfoLine("Автозапуск", if (service.optBoolean("enabled")) "Включён" else "Выключен")
+                InfoLine("Автозапуск", if (!service.has("enabled")) "Нет данных" else if (service.optBoolean("enabled")) "Включён" else "Выключен")
                 Text(serviceDescription(name), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val usage = processUsage(processes, name)
                 InfoLine("CPU процесса", usage?.first?.let { "$it%" } ?: "Нет данных")
@@ -1776,6 +2153,178 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, api: RouterA
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 if (busyService == name) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+internal data class ProcessMetric(
+    val pid: String,
+    val name: String,
+    val cpuPercent: Double? = null,
+    val memoryKb: Long? = null
+)
+
+private fun parseMemoryKilobytes(raw: String?): Long? {
+    val match = Regex("""^([0-9]+(?:\.[0-9]+)?)([KMG]?)$""", RegexOption.IGNORE_CASE)
+        .matchEntire(raw?.trim().orEmpty()) ?: return null
+    val value = match.groupValues[1].toDoubleOrNull() ?: return null
+    val multiplier = when (match.groupValues[2].uppercase()) {
+        "M" -> 1024.0
+        "G" -> 1024.0 * 1024.0
+        else -> 1.0
+    }
+    return (value * multiplier).toLong().takeIf { it >= 0L }
+}
+
+private fun parseTopProcessMetrics(top: String): List<ProcessMetric> {
+    val lines = top.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && columns.any { it == "%CPU" || it == "CPU%" }
+    }
+    if (headerIndex < 0) return emptyList()
+    val columns = lines[headerIndex].trim().uppercase().split(Regex("\\s+"))
+    val pidIndex = columns.indexOf("PID")
+    val cpuIndex = columns.indexOfFirst { it == "%CPU" || it == "CPU%" }
+    val commandIndex = columns.indexOfFirst { it in listOf("COMMAND", "CMD", "NAME", "COMM") }
+        .takeIf { it >= 0 } ?: columns.lastIndex
+    val memoryIndex = columns.indexOfFirst { it == "RES" || it == "RSS" }
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        val fields = line.trim().split(Regex("\\s+"))
+        if (fields.size <= maxOf(pidIndex, cpuIndex, commandIndex)) return@mapNotNull null
+        val pid = fields.getOrNull(pidIndex)?.takeIf { it.all(Char::isDigit) } ?: return@mapNotNull null
+        val name = fields.drop(commandIndex).joinToString(" ").ifBlank { "неизвестно" }
+        val cpu = fields.getOrNull(cpuIndex)?.removeSuffix("%")?.toDoubleOrNull()
+        val memory = fields.getOrNull(memoryIndex)?.let(::parseMemoryKilobytes)
+        ProcessMetric(pid, name, cpu, memory)
+    }
+}
+
+private fun parsePsProcessMemory(ps: String): List<ProcessMetric> {
+    val lines = ps.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && "RSS" in columns
+    }
+    if (headerIndex < 0) return emptyList()
+    val columns = lines[headerIndex].trim().uppercase().split(Regex("\\s+"))
+    val pidIndex = columns.indexOf("PID")
+    val rssIndex = columns.indexOf("RSS")
+    val commandIndex = columns.indexOfFirst { it in listOf("COMM", "COMMAND", "CMD", "NAME") }
+    if (pidIndex < 0 || rssIndex < 0) return emptyList()
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        val fields = line.trim().split(Regex("\\s+"))
+        if (fields.size <= maxOf(pidIndex, rssIndex)) return@mapNotNull null
+        val pid = fields.getOrNull(pidIndex)?.takeIf { it.all(Char::isDigit) } ?: return@mapNotNull null
+        val name = when {
+            commandIndex < 0 -> fields.getOrNull(1).orEmpty()
+            commandIndex > rssIndex -> fields.drop(commandIndex).joinToString(" ")
+            else -> fields.getOrNull(commandIndex).orEmpty()
+        }.ifBlank { "неизвестно" }
+        val memory = fields.getOrNull(rssIndex)?.let(::parseMemoryKilobytes)
+        ProcessMetric(pid, name, memoryKb = memory)
+    }
+}
+
+internal fun parseProcessMetrics(output: String?): List<ProcessMetric> {
+    if (output.isNullOrBlank()) return emptyList()
+    val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
+    val merged = linkedMapOf<String, ProcessMetric>()
+    parseTopProcessMetrics(sections.first()).forEach { merged[it.pid] = it }
+    sections.getOrNull(1)?.let(::parsePsProcessMemory)?.forEach { ps ->
+        val top = merged[ps.pid]
+        merged[ps.pid] = if (top == null) ps else top.copy(
+            name = top.name.ifBlank { ps.name },
+            memoryKb = ps.memoryKb ?: top.memoryKb
+        )
+    }
+    return merged.values.sortedWith(
+        compareByDescending<ProcessMetric> { it.cpuPercent ?: -1.0 }
+            .thenBy { it.pid.toIntOrNull() ?: Int.MAX_VALUE }
+    )
+}
+
+internal fun extractTopProcessRows(top: String): List<String> {
+    val lines = top.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && columns.any { it == "%CPU" || it == "CPU%" }
+    }
+    if (headerIndex < 0) return emptyList()
+    return lines.drop(headerIndex + 1)
+        .filter { it.trim().matches(Regex("^\\d+\\s+.*")) }
+}
+
+@Composable
+private fun ProcessesScreen(output: String?, onRefresh: () -> Unit) {
+    val sections = output.orEmpty().split("\n--ROUTERDASH-PS--\n", limit = 2)
+    val top = sections.firstOrNull().orEmpty().trim()
+    val processes = remember(output) { parseProcessMetrics(output) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val filtered = remember(processes, query) {
+        processes.filter { query.isBlank() || it.name.contains(query, true) || it.pid.contains(query) }
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Процессы роутера", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Обновить процессы")
+                }
+            }
+            Text(
+                "Метрики CPU берутся из top, объём памяти RSS — из ps; строки объединяются по PID.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        item {
+            InfoCard("Загрузка системы · top") {
+                Text(
+                    top.ifBlank { "Нет данных top. Нажми «Обновить» или проверь доступ file.exec." },
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        item {
+            Text("Процессы · CPU / ОЗУ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            OutlinedTextField(
+                query, { query = it }, Modifier.fillMaxWidth(),
+                label = { Text("Поиск по PID или имени") }, singleLine = true
+            )
+            Text("${filtered.size} процессов", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (filtered.isEmpty()) {
+            item { EmptyState("Список процессов пуст или данные недоступны. Проверь диагностический текст top выше.") }
+        } else {
+            items(filtered, key = { it.pid }) { process ->
+                InfoCard("PID ${process.pid} · ${process.name}") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("CPU", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(process.cpuPercent?.let {
+                                String.format(java.util.Locale.US, "%.1f%%", it)
+                            } ?: "Нет данных", fontWeight = FontWeight.SemiBold)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("ОЗУ · RSS", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(process.memoryKb?.let { formatBytes(it * 1024L) } ?: "Нет данных",
+                                fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1901,14 +2450,48 @@ private fun VpnScreen(status: String?, onRefresh: () -> Unit) {
 }
 
 
+private data class FirewallUciSection(val id: String, val type: String, val values: JSONObject)
+
+private fun parseFirewallUciSections(raw: String): List<FirewallUciSection> {
+    val start = raw.indexOf('{')
+    val end = raw.lastIndexOf('}')
+    if (start < 0 || end <= start) return emptyList()
+    val root = runCatching { JSONObject(raw.substring(start, end + 1)) }.getOrNull() ?: return emptyList()
+    val values = root.optJSONObject("values") ?: root
+    val result = mutableListOf<FirewallUciSection>()
+    val keys = values.keys()
+    while (keys.hasNext()) {
+        val id = keys.next()
+        val section = values.optJSONObject(id) ?: continue
+        val type = section.optString(".type", section.optString("type", ""))
+        if (type.isNotBlank()) result += FirewallUciSection(id, type, section)
+    }
+    return result
+}
+
+private fun firewallValue(section: JSONObject, key: String): String {
+    val value = section.opt(key) ?: return "—"
+    return when (value) {
+        is JSONArray -> (0 until value.length()).mapNotNull { value.optString(it).takeIf(String::isNotBlank) }.joinToString(", ").ifBlank { "—" }
+        JSONObject.NULL -> "—"
+        else -> value.toString().ifBlank { "—" }
+    }
+}
+
 @Composable
 private fun FirewallScreen(rules: String?, onRefresh: () -> Unit) {
     val text = rules.orEmpty()
     val sections = text.split("NFT_RULESET")
     val uci = sections.firstOrNull().orEmpty().substringAfter("UCI_FIREWALL", "")
     val nft = sections.getOrNull(1).orEmpty()
-    val uciLines = uci.lines().filter { it.isNotBlank() }
     val nftLines = nft.lines().filter { it.isNotBlank() }
+    val parsed = remember(uci) { parseFirewallUciSections(uci) }
+    val zones = parsed.filter { it.type == "zone" }
+    val rulesList = parsed.filter { it.type == "rule" }
+    val redirects = parsed.filter { it.type == "redirect" }
+    val defaults = parsed.filter { it.type == "defaults" }
+    var showRaw by remember { mutableStateOf(false) }
+
     LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -1916,19 +2499,73 @@ private fun FirewallScreen(rules: String?, onRefresh: () -> Unit) {
                 Text("Правила firewall", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onRefresh) { Icon(Icons.Outlined.Refresh, null) }
             }
-            Text("Настройки зон, перенаправлений портов и фактические правила nftables (firewall4).",
+            Text("Зоны, правила фильтрации, перенаправления портов и фактический ruleset nftables.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
-            InfoCard("Конфигурация UCI · ${uciLines.size} строк") {
-                Text(if (uciLines.isEmpty()) "Конфигурация firewall не получена." else uciLines.joinToString("\n"),
+            InfoCard("Сводка конфигурации") {
+                InfoLine("Зоны", zones.size.toString())
+                InfoLine("Правила", rulesList.size.toString())
+                InfoLine("Перенаправления портов", redirects.size.toString())
+                InfoLine("Параметры по умолчанию", defaults.size.toString())
+                if (parsed.isEmpty()) Text("Не удалось разобрать структуру UCI. Ниже доступен исходный ответ RPC.",
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (zones.isNotEmpty()) {
+            item { Text("Зоны сети", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            items(zones, key = { it.id }) { entry ->
+                InfoCard(firewallValue(entry.values, "name").let { if (it == "—") "Зона · ${entry.id}" else it }) {
+                    InfoLine("Сеть", firewallValue(entry.values, "network"))
+                    InfoLine("Входящий трафик", firewallValue(entry.values, "input"))
+                    InfoLine("Исходящий трафик", firewallValue(entry.values, "output"))
+                    InfoLine("Пересылка", firewallValue(entry.values, "forward"))
+                    InfoLine("Маскарадинг", firewallValue(entry.values, "masq"))
+                    InfoLine("MTU fix", firewallValue(entry.values, "mtu_fix"))
+                }
+            }
+        }
+        if (rulesList.isNotEmpty()) {
+            item { Text("Правила фильтрации", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            items(rulesList, key = { it.id }) { entry ->
+                InfoCard(firewallValue(entry.values, "name").let { if (it == "—") "Правило · ${entry.id}" else it }) {
+                    InfoLine("Источник", firewallValue(entry.values, "src"))
+                    InfoLine("Назначение", firewallValue(entry.values, "dest"))
+                    InfoLine("Протокол", firewallValue(entry.values, "proto"))
+                    InfoLine("Порт источника", firewallValue(entry.values, "src_port"))
+                    InfoLine("Порт назначения", firewallValue(entry.values, "dest_port"))
+                    InfoLine("Действие", firewallValue(entry.values, "target"))
+                    InfoLine("Включено", firewallValue(entry.values, "enabled"))
+                }
+            }
+        }
+        if (redirects.isNotEmpty()) {
+            item { Text("Перенаправления портов", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            items(redirects, key = { it.id }) { entry ->
+                InfoCard(firewallValue(entry.values, "name").let { if (it == "—") "Перенаправление · ${entry.id}" else it }) {
+                    InfoLine("Внешняя зона", firewallValue(entry.values, "src"))
+                    InfoLine("Внешний порт", firewallValue(entry.values, "src_dport"))
+                    InfoLine("Внутренний адрес", firewallValue(entry.values, "dest_ip"))
+                    InfoLine("Внутренний порт", firewallValue(entry.values, "dest_port"))
+                    InfoLine("Протокол", firewallValue(entry.values, "proto"))
+                    InfoLine("Включено", firewallValue(entry.values, "enabled"))
+                }
+            }
+        }
+        item {
+            InfoCard("Активные правила nftables · ${nftLines.size} строк") {
+                Text(if (nftLines.isEmpty()) nft.trim().ifBlank { "Не удалось прочитать nft ruleset. Проверь наличие nftables и разрешения RPC file.exec." }
+                    else nftLines.joinToString("\n"),
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
             }
         }
         item {
-            InfoCard("Активные правила nftables · ${nftLines.size} строк") {
-                Text(if (nftLines.isEmpty()) "Не удалось прочитать nft ruleset. Проверь наличие nftables." else nftLines.joinToString("\n"),
+            OutlinedButton(onClick = { showRaw = !showRaw }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (showRaw) "Скрыть исходную конфигурацию UCI" else "Показать исходную конфигурацию UCI")
+            }
+            if (showRaw) InfoCard("Исходный ответ UCI") {
+                Text(uci.ifBlank { "UCI firewall не получен." },
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
             }
@@ -2064,8 +2701,7 @@ private fun TrafficCard(history: List<TrafficPoint>, rx: Long?, tx: Long?) {
                 history.forEachIndexed { index, point ->
                     val x = index * step
                     val y = size.height - (selector(point).toFloat() / maxValue) * (size.height - 8.dp.toPx()) - 4.dp.toPx()
-                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
+                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)                }
                 drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
             }
             drawSeries({ it.rx }, rxColor)
@@ -2117,6 +2753,12 @@ private fun EmptyState(message: String) {
     Text(message, Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+internal class UnknownSshHostKeyException(
+    val host: String,
+    val port: Int,
+    val fingerprint: String
+) : SecurityException("Новый SSH host key для $host:$port требует подтверждения пользователя.")
+
 internal class SshTerminal(private val context: android.content.Context) {
     var fingerprint: String = ""
         private set
@@ -2128,24 +2770,61 @@ internal class SshTerminal(private val context: android.content.Context) {
     fun connect(host: String, port: Int, username: String, password: String) {
         val jsch = JSch()
         val ssh = jsch.getSession(username, host, port)
-        ssh.setPassword(password)
-        val config = java.util.Properties().apply {
-            put("StrictHostKeyChecking", "no")
-            put("PreferredAuthentications", "password,keyboard-interactive")
-        }
-        ssh.setConfig(config)
-        ssh.timeout = 10000
-        ssh.connect(10000)
-        val hostKeyFingerprint = ssh.hostKey.getFingerPrint(jsch)
         val hostKeyPrefs = context.getSharedPreferences("routerdash_ssh_hosts", 0)
         val hostKeyId = "$host:$port"
         val knownFingerprint = hostKeyPrefs.getString(hostKeyId, null)
-        if (knownFingerprint != null && knownFingerprint != hostKeyFingerprint) {
-            ssh.disconnect()
-            throw SecurityException("SSH host key изменился для $host:$port. Проверь роутер перед повторным подключением.")
+        var observedFingerprint: String? = null
+
+        jsch.setHostKeyRepository(object : HostKeyRepository {
+            override fun check(hostName: String, key: ByteArray): Int {
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key)
+                val actualFingerprint = "SHA256:" + android.util.Base64.encodeToString(
+                    digest, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
+                observedFingerprint = actualFingerprint
+                return when {
+                    knownFingerprint == null -> HostKeyRepository.NOT_INCLUDED
+                    knownFingerprint == actualFingerprint -> HostKeyRepository.OK
+                    else -> HostKeyRepository.CHANGED
+                }
+            }
+
+            override fun add(hostkey: HostKey, userinfo: UserInfo?) {
+                // Persist only after the user explicitly approves the fingerprint.
+            }
+
+            override fun remove(host: String, type: String) = Unit
+            override fun remove(host: String, type: String, key: ByteArray) = Unit
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(host: String, type: String): Array<HostKey> = emptyArray()
+            override fun getKnownHostsRepositoryID(): String = "RouterDash pinned SSH hosts"
+        })
+
+        val config = java.util.Properties().apply {
+            put("StrictHostKeyChecking", "yes")
+            put("PreferredAuthentications", "password,keyboard-interactive")
         }
-        if (knownFingerprint == null) hostKeyPrefs.edit().putString(hostKeyId, hostKeyFingerprint).apply()
-        fingerprint = hostKeyFingerprint
+        ssh.setConfig(config)
+        ssh.setPassword(password)
+        ssh.timeout = 10000
+        try {
+            // HostKeyRepository.check runs during key exchange, before password authentication.
+            ssh.connect(10000)
+        } catch (e: Exception) {
+            ssh.disconnect()
+            val actual = observedFingerprint
+            if (knownFingerprint == null && actual != null) {
+                throw UnknownSshHostKeyException(host, port, actual)
+            }
+            if (knownFingerprint != null && actual != null && knownFingerprint != actual) {
+                throw SecurityException(
+                    "SSH host key изменился для $host:$port.\nОжидался: $knownFingerprint\nПолучен: $actual. Подключение заблокировано."
+                )
+            }
+            throw e
+        }
+
+        fingerprint = observedFingerprint ?: ssh.hostKey.getFingerPrint(jsch)
         val shell = ssh.openChannel("shell") as ChannelShell
         shell.setPtyType("xterm", 100, 30, 1000, 700)
         val shellInput = shell.inputStream
@@ -2173,6 +2852,42 @@ internal class SshTerminal(private val context: android.content.Context) {
         val buffer = ByteArray(minOf(available, 8192))
         val count = stream.read(buffer)
         return if (count > 0) String(buffer, 0, count, Charsets.UTF_8) else ""
+    }
+
+    /** Runs only built-in read-only diagnostics over the authenticated SSH session. */
+    @Synchronized
+    fun execReadOnly(command: String): String {
+        val allowed = setOf("top -b -n 1", "busybox top -b -n 1", "ps -o pid,comm,rss", "ps", "ps w",
+            "df -kP", "df -h", "mount", "cat /proc/mounts", "cat /proc/diskstats", "cat /proc/net/arp", "block info",
+            "ls -l /dev", "ls -1 /sys/block", "ls -1 /etc/init.d",
+            "ubus call rc list", "ubus call luci getInitList", "nft list ruleset", "logread -l 300",
+            "cat /proc/loadavg", "cat /proc/stat",
+            "cat /sys/class/thermal/thermal_zone0/temp", "cat /sys/class/hwmon/hwmon0/temp1_input",
+            "ip -o addr", "ip route", "tailscale status", "tailscale ip -4", "wg show", "sing-box version")
+        require(command in allowed) { "Команда не входит в список разрешённых диагностических операций." }
+        val active = session ?: throw IllegalStateException("SSH-сессия не открыта.")
+        check(active.isConnected) { "SSH-соединение потеряно. Подключись заново." }
+        val channel = active.openChannel("exec") as ChannelExec
+        channel.setCommand(command)
+        val stdout = channel.inputStream
+        val stderr = ByteArrayOutputStream()
+        channel.setErrStream(stderr)
+        val output = ByteArrayOutputStream()
+        try {
+            channel.connect(10000)
+            val buffer = ByteArray(4096)
+            val deadline = System.currentTimeMillis() + 12000L
+            while (System.currentTimeMillis() < deadline) {
+                while (stdout.available() > 0) { val count = stdout.read(buffer); if (count > 0) output.write(buffer, 0, count) }
+                if (channel.isClosed) break
+                Thread.sleep(25)
+            }
+            while (stdout.available() > 0) { val count = stdout.read(buffer); if (count > 0) output.write(buffer, 0, count) }
+            if (!channel.isClosed) throw IllegalStateException("Превышено время ожидания SSH-команды.")
+            val result = output.toString(Charsets.UTF_8.name())
+            if (channel.exitStatus != 0) throw IllegalStateException(stderr.toString(Charsets.UTF_8.name()).trim().ifBlank { "Команда завершилась с кодом ${channel.exitStatus}" })
+            return result
+        } finally { runCatching { channel.disconnect() } }
     }
 
     private fun openSftp(): ChannelSftp {
@@ -2429,8 +3144,7 @@ private class RouterApi(val baseUrl: String) {
             if (!response.isSuccessful) {
                 val detail = text.replace(Regex("\\s+"), " ").take(180)
                 val suffix = if (detail.isBlank()) "" else " — $detail"
-                throw IllegalStateException("HTTP " + response.code + " на " + path + suffix)
-            }
+                throw IllegalStateException("HTTP " + response.code + " на " + path + suffix)            }
             return text
         }
     }
@@ -2443,6 +3157,169 @@ private fun readUbusFile(api: RouterApi, path: String): String? {
     return runCatching {
         String(android.util.Base64.decode(encoded, android.util.Base64.DEFAULT), Charsets.UTF_8)
     }.getOrElse { encoded }
+}
+
+internal fun parseLoadAverage(raw: String?): String? {
+    val values = raw?.trim()?.split(Regex("\\s+"))?.take(3) ?: return null
+    if (values.size != 3 || values.any { it.toDoubleOrNull() == null }) return null
+    return values.joinToString(" / ") { String.format(java.util.Locale.US, "%.2f", it.toDouble()) }
+}
+
+internal fun parseTemperatureC(raw: String?): Double? {
+    val value = raw?.trim()?.toDoubleOrNull() ?: return null
+    val celsius = if (value > 1000.0) value / 1000.0 else value
+    return celsius.takeIf { it in -20.0..150.0 }
+}
+
+private fun readWirelessDevices(api: RouterApi): JSONObject {
+    val radios = runCatching { api.call("luci-rpc", "getWirelessDevices") }.getOrDefault(JSONObject())
+    radios.keys().asSequence().toList().forEach { radioKey ->
+        val radio = radios.optJSONObject(radioKey) ?: return@forEach
+        val interfaces = radio.optJSONArray("interfaces") ?: return@forEach
+        for (index in 0 until interfaces.length()) {
+            val wifiIface = interfaces.optJSONObject(index) ?: continue
+            val ifname = wifiIface.optString("ifname")
+            if (ifname.isBlank()) continue
+            runCatching {
+                val assoc = api.call("iwinfo", "assoclist", JSONObject().put("device", ifname))
+                wifiIface.put("associations", assoc.optJSONArray("results") ?: JSONArray())
+            }.onFailure {
+                wifiIface.put("associations", JSONArray())
+                wifiIface.put("association_error", it.message ?: "Недоступно")
+            }
+        }
+    }
+    return radios
+}
+
+private fun readRouterTemperature(api: RouterApi, ssh: SshTerminal?): Double? {
+    val paths = listOf("/sys/class/thermal/thermal_zone0/temp", "/sys/class/hwmon/hwmon0/temp1_input")
+    for (path in paths) {
+        val rpcValue = runCatching { readUbusFile(api, path) }.getOrNull()
+        val sshValue = if (rpcValue.isNullOrBlank()) runCatching { ssh?.execReadOnly("cat $path") }.getOrNull() else null
+        val parsed = parseTemperatureC(rpcValue?.takeIf { it.isNotBlank() } ?: sshValue)
+        if (parsed != null) return parsed
+    }
+    return null
+}
+
+private fun readVpnDiagnostics(api: RouterApi, ssh: SshTerminal?): String {
+    fun read(command: String, args: List<String>, sshCommand: String): String {
+        val sshValue = if (ssh != null) runCatching { ssh.execReadOnly(sshCommand).trim() }.getOrNull().orEmpty() else ""
+        if (sshValue.isNotBlank()) return sshValue
+        return runCatching { api.execReadOnly(command, args).trim() }.getOrDefault("")
+    }
+
+    val vpnPattern = Regex("tailscale|tailscaled|sing-box|xray|openvpn|wireguard|wg[0-9]*", RegexOption.IGNORE_CASE)
+    val processes = read("ps", emptyList(), "ps").lineSequence()
+        .filter { vpnPattern.containsMatchIn(it) }.joinToString("\n")
+    val addresses = read("ip", listOf("-o", "addr"), "ip -o addr")
+    val routesRaw = read("ip", listOf("route"), "ip route")
+    val tailscale = read("tailscale", listOf("status"), "tailscale status")
+    val tailscaleIp = read("tailscale", listOf("ip", "-4"), "tailscale ip -4")
+    val singBox = read("sing-box", listOf("version"), "sing-box version")
+    val top = read("top", listOf("-b", "-n", "1"), "top -b -n 1")
+    val logOutput = read("logread", listOf("-l", "300"), "logread -l 300")
+    val vpnLogs = logOutput.lineSequence()
+        .filter { vpnPattern.containsMatchIn(it) }
+        .joinToString("\n")
+    val topLines = top.lines()
+    val topHeaderIndex = topLines.indexOfFirst {
+        val line = it.uppercase()
+        line.contains("PID") && (line.contains("%CPU") || line.contains("CPU%"))
+    }
+    val processStats = if (topHeaderIndex >= 0) {
+        val header = topLines[topHeaderIndex]
+        val rows = topLines.drop(topHeaderIndex + 1).filter { vpnPattern.containsMatchIn(it) }
+        (listOf(header) + rows).joinToString("\n")
+    } else topLines.filter { vpnPattern.containsMatchIn(it) }.joinToString("\n")
+    val tunnelInterfaces = addresses.lineSequence()
+        .filter { Regex("tailscale|tun[0-9]*|wg[0-9]*", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        .joinToString("\n")
+    val routes = routesRaw.lineSequence()
+        .filter { Regex("tailscale|tun|wg", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        .joinToString("\n")
+
+    return formatVpnDiagnostics(
+        processes = processes,
+        tailscaleStatus = tailscale,
+        tailscaleIp = tailscaleIp,
+        singBoxVersion = singBox,
+        tunnelInterfaces = tunnelInterfaces,
+        processStats = processStats,
+        routes = routes,
+        logs = vpnLogs
+    )
+}
+
+internal fun formatVpnDiagnostics(
+    processes: String,
+    tailscaleStatus: String,
+    tailscaleIp: String,
+    singBoxVersion: String,
+    tunnelInterfaces: String,
+    processStats: String,
+    routes: String,
+    logs: String
+): String = listOf(
+    "VPN_PROCESSES" to processes,
+    "TAILSCALE_STATUS" to tailscaleStatus,
+    "TAILSCALE_IP" to tailscaleIp,
+    "SING_BOX_VERSION" to singBoxVersion,
+    "TUNNEL_INTERFACES" to tunnelInterfaces,
+    "VPN_PROCESS_STATS" to processStats,
+    "ROUTES" to routes,
+    "VPN_LOGS" to logs
+).joinToString("\n") { (marker, value) -> "$marker\n$value" }
+
+internal fun normalizeServiceInventory(vararg sources: JSONObject?): JSONObject {
+    val result = JSONObject()
+    fun add(name: String, value: JSONObject) {
+        if (!name.matches(Regex("[A-Za-z0-9_.@+-]{1,128}"))) return
+        val target = result.optJSONObject(name) ?: JSONObject()
+        value.keys().forEach { key -> target.put(key, value.opt(key)) }
+        val instances = value.opt("instances")
+        if (!value.has("running") && instances != null) {
+            val states = mutableListOf<Boolean>()
+            when (instances) {
+                is JSONArray -> for (index in 0 until instances.length()) {
+                    val item = instances.optJSONObject(index) ?: continue
+                    if (item.has("running")) states += item.optBoolean("running")
+                }
+                is JSONObject -> instances.keys().forEach { key ->
+                    val item = instances.optJSONObject(key) ?: return@forEach
+                    if (item.has("running")) states += item.optBoolean("running")
+                }
+            }
+            if (states.isNotEmpty()) target.put("running", states.any { it })
+        }
+        result.put(name, target)
+    }
+    fun visit(obj: JSONObject, depth: Int) {
+        if (depth > 5) return
+        val keys = obj.keys().asSequence().toList()
+        if (keys.any { it in setOf("running", "enabled", "instances", "name", "service") }) return
+        keys.forEach { key ->
+            when (val value = obj.opt(key)) {
+                is JSONObject -> {
+                    val fields = value.keys().asSequence().toSet()
+                    if (fields.any { it in setOf("running", "enabled", "instances", "start", "stop", "reload") }) add(key, value)
+                    else if (fields.isNotEmpty()) visit(value, depth + 1)
+                }
+                is JSONArray -> for (index in 0 until value.length()) {
+                    when (val entryValue = value.opt(index)) {
+                        is JSONObject -> {
+                            val name = entryValue.optString("name", entryValue.optString("service", ""))
+                            if (name.isNotBlank()) add(name, entryValue) else visit(entryValue, depth + 1)
+                        }
+                        is String -> add(entryValue, JSONObject())
+                    }
+                }
+            }
+        }
+    }
+    sources.filterNotNull().forEach { visit(it, 0) }
+    return result
 }
 
 private fun parseCpuTicks(raw: String?): LongArray? {
