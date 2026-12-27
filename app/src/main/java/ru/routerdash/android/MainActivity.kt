@@ -1743,14 +1743,14 @@ internal fun parseLogLine(line: String): JSONObject {
         syslogSeverity != null && syslogSeverity <= 3 -> "error"
         syslogSeverity == 4 -> "warning"
         syslogSeverity != null -> "info"
-        Regex("""(?:^|[\\s.])(?:emerg|panic|alert|crit|critical|err|error|failed|denied)(?:[\\s:.,\\[]|$)""")
+        Regex("""(?:^|[\s.])(?:emerg|panic|alert|crit|critical|err|error|failed|denied)(?:[\s:.,\[]|$)""")
             .containsMatchIn(line.lowercase()) -> "error"
-        Regex("""(?:^|[\\s.])(?:warn|warning)(?:[\\s:.,\\[]|$)""")
+        Regex("""(?:^|[\s.])(?:warn|warning)(?:[\s:.,\[]|$)""")
             .containsMatchIn(line.lowercase()) -> "warning"
         else -> "info"
     }
     val timestamp = Regex(
-        """^(?:[A-Za-z]{3}\\s+)?[A-Za-z]{3}\\s+\\d{1,2}\\s+\\d{2}:\\d{2}:\\d{2}(?:\\s+\\d{4})?"""
+        """^(?:[A-Za-z]{3}\s+)?[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\s+\d{4})?"""
     ).find(line)?.value.orEmpty()
     return JSONObject().put("msg", line).put("time", timestamp).put("priority", priority)
 }
