@@ -1730,19 +1730,28 @@ private fun normalizeLogRows(source: JSONArray): JSONArray {
     return entries
 }
 
-private fun parseLogReadOutput(output: String): JSONObject {
+internal fun parseLogReadOutput(output: String): JSONObject {
     val entries = JSONArray()
     output.lineSequence().filter { it.isNotBlank() }.forEach { entries.put(parseLogLine(it)) }
     return JSONObject().put("log", entries)
 }
 
-private fun parseLogLine(line: String): JSONObject {
+internal fun parseLogLine(line: String): JSONObject {
+    // logread commonly emits "daemon.err"/"daemon.warn"; kernel messages may use <0>..<7>.
+    val syslogSeverity = Regex("<([0-7])>").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
     val priority = when {
-        line.contains(" error", true) || line.contains(" failed", true) || line.contains(" denied", true) -> "error"
-        line.contains(" warn", true) -> "warning"
+        syslogSeverity != null && syslogSeverity <= 3 -> "error"
+        syslogSeverity == 4 -> "warning"
+        syslogSeverity != null -> "info"
+        Regex("""(?:^|[\\s.])(?:emerg|panic|alert|crit|critical|err|error|failed|denied)(?:[\\s:.,\\[]|$)""")
+            .containsMatchIn(line.lowercase()) -> "error"
+        Regex("""(?:^|[\\s.])(?:warn|warning)(?:[\\s:.,\\[]|$)""")
+            .containsMatchIn(line.lowercase()) -> "warning"
         else -> "info"
     }
-    val timestamp = Regex("^(\\w{3}\\s+\\d+\\s+[\\d:]+)").find(line)?.value.orEmpty()
+    val timestamp = Regex(
+        """^(?:[A-Za-z]{3}\\s+)?[A-Za-z]{3}\\s+\\d{1,2}\\s+\\d{2}:\\d{2}:\\d{2}(?:\\s+\\d{4})?"""
+    ).find(line)?.value.orEmpty()
     return JSONObject().put("msg", line).put("time", timestamp).put("priority", priority)
 }
 
