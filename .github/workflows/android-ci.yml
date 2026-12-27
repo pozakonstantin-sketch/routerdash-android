@@ -96,8 +96,8 @@ jobs:
   emulator-smoke-test:
     name: Android Emulator instrumentation test
     needs: build-and-static-tests
-    # Use a macOS runner with native hypervisor acceleration; Linux TCG boot timed out.
-    runs-on: macos-14
+    # GitHub did not allocate a macos-14 runner (runner_id=0); use the hosted Linux runner.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
