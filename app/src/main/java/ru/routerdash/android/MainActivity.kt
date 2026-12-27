@@ -2777,7 +2777,10 @@ internal class SshTerminal(private val context: android.content.Context) {
 
         jsch.setHostKeyRepository(object : HostKeyRepository {
             override fun check(hostName: String, key: ByteArray): Int {
-                val actualFingerprint = HostKey(hostName, key).getFingerPrint(jsch)
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key)
+                val actualFingerprint = "SHA256:" + android.util.Base64.encodeToString(
+                    digest, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
                 observedFingerprint = actualFingerprint
                 return when {
                     knownFingerprint == null -> HostKeyRepository.NOT_INCLUDED
