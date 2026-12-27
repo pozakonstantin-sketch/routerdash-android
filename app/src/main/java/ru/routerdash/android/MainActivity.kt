@@ -275,7 +275,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                 }
                 sshSession = terminal
                 sshConnected = true
-                sshOutput += "\n[SSH] Соединение установлено: $user@$host:$port\n[SSH] Host key: \${terminal.fingerprint}\n"
+                sshOutput += "\n[SSH] Соединение установлено: $user@$host:$port\n[SSH] Host key: ${terminal.fingerprint}\n"
             } catch (e: UnknownSshHostKeyException) {
                 sshTrustHost = host
                 sshTrustPort = port
@@ -283,7 +283,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                 sshTrustPassword = pass
                 sshTrustFingerprint = e.fingerprint
             } catch (e: Exception) {
-                sshOutput += "\n[SSH ERROR] \${e.message}\n"
+                sshOutput += "\n[SSH ERROR] ${e.message}\n"
             } finally {
                 sshConnecting = false
             }
