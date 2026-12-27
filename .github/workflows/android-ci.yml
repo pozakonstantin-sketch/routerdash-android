@@ -98,9 +98,7 @@ jobs:
     needs: build-and-static-tests
     # GitHub did not allocate a macos-14 runner (runner_id=0); use the hosted Linux runner.
     runs-on: ubuntu-24.04
-    # GitHub-hosted Linux runners may lack KVM; explicitly allow QEMU TCG software emulation.
-    env:
-      ANDROID_I_WANT_MY_TCG: "yes"
+    # Use the runner's hardware virtualization when available; forced QEMU TCG did not boot in time.
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -129,7 +127,7 @@ jobs:
           arch: x86_64
           profile: pixel_2
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          emulator-boot-timeout: 600
+          emulator-boot-timeout: 900
           disable-animations: true
           script: |
             for attempt in 1 2 3; do
