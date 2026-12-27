@@ -134,4 +134,37 @@ PID COMM RSS
         assertEquals(1024L, process.memoryKb)
     }
 
+
+    @Test fun parsesBusyBoxTopAndPsCommandLineLayouts() {
+        val output = """top - 14:32:01 up 3 days,  load average: 0.20, 0.18, 0.11
+PID  PPID USER     STAT   VSZ %VSZ %CPU COMMAND
+3010 1    root     S     120m  8.0  0.7 /usr/sbin/tailscaled --state=/var/lib/tailscale
+3020 1    root     S      12m  0.8  0.1 /usr/sbin/dnsmasq -k
+--ROUTERDASH-PS--
+PID RSS COMMAND
+3010 18432 /usr/sbin/tailscaled --state=/var/lib/tailscale
+3020 2048 /usr/sbin/dnsmasq -k"""
+        val processes = parseProcessMetrics(output)
+        assertEquals(2, processes.size)
+        val tailscale = processes.first { it.pid == "3010" }
+        assertEquals("/usr/sbin/tailscaled --state=/var/lib/tailscale", tailscale.name)
+        assertEquals(0.7, tailscale.cpuPercent!!, 0.001)
+        assertEquals(18432L, tailscale.memoryKb)
+        val dnsmasq = processes.first { it.pid == "3020" }
+        assertEquals("/usr/sbin/dnsmasq -k", dnsmasq.name)
+        assertEquals(2048L, dnsmasq.memoryKb)
+    }
+
+    @Test fun parsesBusyBoxPsCommLayoutWhenCommandIsNotPresent() {
+        val output = """PID USER       VSZ STAT COMMAND
+3010 root     120m S    tailscaled
+--ROUTERDASH-PS--
+PID COMM RSS
+3010 tailscaled 18432"""
+        val process = parseProcessMetrics(output).single()
+        assertEquals("3010", process.pid)
+        assertEquals("tailscaled", process.name)
+        assertEquals(18432L, process.memoryKb)
+    }
+
 }
