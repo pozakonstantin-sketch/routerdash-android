@@ -96,6 +96,8 @@ jobs:
   emulator-smoke-test:
     name: Android Emulator instrumentation test
     needs: build-and-static-tests
+    env:
+      ANDROID_I_WANT_MY_TCG: "yes"
     # GitHub did not allocate a macos-14 runner (runner_id=0); use the hosted Linux runner.
     runs-on: ubuntu-24.04
     # Use the runner's hardware virtualization when available; forced QEMU TCG did not boot in time.
