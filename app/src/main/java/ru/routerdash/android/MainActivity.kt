@@ -50,6 +50,9 @@ import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
+import com.jcraft.jsch.UserInfo
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
@@ -257,6 +260,35 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
     var sshConnected by remember { mutableStateOf(false) }
     var sshConnecting by remember { mutableStateOf(false) }
     var sshOutput by remember { mutableStateOf("RouterDash SSH · готов к подключению\n") }
+    var sshTrustFingerprint by remember { mutableStateOf<String?>(null) }
+    var sshTrustHost by remember { mutableStateOf("") }
+    var sshTrustPort by remember { mutableIntStateOf(22) }
+    var sshTrustUser by remember { mutableStateOf("") }
+    var sshTrustPassword by remember { mutableStateOf("") }
+
+    fun connectSsh(host: String, port: Int, user: String, pass: String) {
+        scope.launch {
+            sshConnecting = true
+            try {
+                val terminal = withContext(Dispatchers.IO) {
+                    SshTerminal(context).also { it.connect(host, port, user, pass) }
+                }
+                sshSession = terminal
+                sshConnected = true
+                sshOutput += "\n[SSH] Соединение установлено: $user@$host:$port\n[SSH] Host key: \${terminal.fingerprint}\n"
+            } catch (e: UnknownSshHostKeyException) {
+                sshTrustHost = host
+                sshTrustPort = port
+                sshTrustUser = user
+                sshTrustPassword = pass
+                sshTrustFingerprint = e.fingerprint
+            } catch (e: Exception) {
+                sshOutput += "\n[SSH ERROR] \${e.message}\n"
+            } finally {
+                sshConnecting = false
+            }
+        }
+    }
 
     fun refresh(screen: Screen = selected) {
         val client = api ?: return
@@ -778,17 +810,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                         Screen.SSH -> SshScreen(
                             host = runCatching { URI(url).host ?: "192.168.1.1" }.getOrDefault("192.168.1.1"),
                             defaultUser = username, connected = sshConnected, connecting = sshConnecting, output = sshOutput,
-                            onConnect = { host, port, user, pass ->
-                                scope.launch {
-                                    sshConnecting = true
-                                    try {
-                                        val terminal = withContext(Dispatchers.IO) { SshTerminal(context).also { it.connect(host, port, user, pass) } }
-                                        sshSession = terminal; sshConnected = true
-                                        sshOutput += "\n[SSH] Соединение установлено: $user@$host:$port\n[SSH] Host key: ${terminal.fingerprint}\n"
-                                    } catch (e: Exception) { sshOutput += "\n[SSH ERROR] ${e.message}\n" }
-                                    finally { sshConnecting = false }
-                                }
-                            },
+                            onConnect = { host, port, user, pass -> connectSsh(host, port, user, pass) },
                             onSend = { command -> scope.launch {
                                 try { withContext(Dispatchers.IO) { sshSession?.send(command) }; sshOutput += "\n$ $command\n" }
                                 catch (e: Exception) { sshOutput += "\n[SSH ERROR] ${e.message}\n" }
@@ -857,6 +879,45 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                     }
                 }
             }
+        }
+        if (sshTrustFingerprint != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    sshTrustFingerprint = null
+                    sshTrustPassword = ""
+                    sshOutput += "\n[SSH] Подключение отменено: ключ хоста не подтверждён.\n"
+                },
+                title = { Text("Доверять SSH-хосту?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Это первый вход на $sshTrustHost:$sshTrustPort. Сверь отпечаток ключа с доверенным источником перед подтверждением.")
+                        Text("SHA256 fingerprint", style = MaterialTheme.typography.labelMedium)
+                        Text(sshTrustFingerprint.orEmpty(), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        Text("Пароль SSH не будет отправлен до подтверждения этого ключа.")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val approvedFingerprint = sshTrustFingerprint ?: return@TextButton
+                        context.getSharedPreferences("routerdash_ssh_hosts", 0).edit()
+                            .putString("$sshTrustHost:$sshTrustPort", approvedFingerprint).apply()
+                        val host = sshTrustHost
+                        val port = sshTrustPort
+                        val user = sshTrustUser
+                        val pass = sshTrustPassword
+                        sshTrustFingerprint = null
+                        sshTrustPassword = ""
+                        connectSsh(host, port, user, pass)
+                    }) { Text("Доверять") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        sshTrustFingerprint = null
+                        sshTrustPassword = ""
+                        sshOutput += "\n[SSH] Подключение отменено: ключ хоста не подтверждён.\n"
+                    }) { Text("Отмена") }
+                }
+            )
         }
     }
 }
@@ -2692,6 +2753,12 @@ private fun EmptyState(message: String) {
     Text(message, Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+internal class UnknownSshHostKeyException(
+    val host: String,
+    val port: Int,
+    val fingerprint: String
+) : SecurityException("Новый SSH host key для $host:$port требует подтверждения пользователя.")
+
 internal class SshTerminal(private val context: android.content.Context) {
     var fingerprint: String = ""
         private set
@@ -2703,24 +2770,58 @@ internal class SshTerminal(private val context: android.content.Context) {
     fun connect(host: String, port: Int, username: String, password: String) {
         val jsch = JSch()
         val ssh = jsch.getSession(username, host, port)
-        ssh.setPassword(password)
-        val config = java.util.Properties().apply {
-            put("StrictHostKeyChecking", "no")
-            put("PreferredAuthentications", "password,keyboard-interactive")
-        }
-        ssh.setConfig(config)
-        ssh.timeout = 10000
-        ssh.connect(10000)
-        val hostKeyFingerprint = ssh.hostKey.getFingerPrint(jsch)
         val hostKeyPrefs = context.getSharedPreferences("routerdash_ssh_hosts", 0)
         val hostKeyId = "$host:$port"
         val knownFingerprint = hostKeyPrefs.getString(hostKeyId, null)
-        if (knownFingerprint != null && knownFingerprint != hostKeyFingerprint) {
-            ssh.disconnect()
-            throw SecurityException("SSH host key изменился для $host:$port. Проверь роутер перед повторным подключением.")
+        var observedFingerprint: String? = null
+
+        jsch.setHostKeyRepository(object : HostKeyRepository {
+            override fun check(hostName: String, key: ByteArray): Int {
+                val actualFingerprint = HostKey(hostName, key).getFingerPrint(jsch)
+                observedFingerprint = actualFingerprint
+                return when {
+                    knownFingerprint == null -> HostKeyRepository.NOT_INCLUDED
+                    knownFingerprint == actualFingerprint -> HostKeyRepository.OK
+                    else -> HostKeyRepository.CHANGED
+                }
+            }
+
+            override fun add(hostkey: HostKey, userinfo: UserInfo?) {
+                // Persist only after the user explicitly approves the fingerprint.
+            }
+
+            override fun remove(host: String, type: String) = Unit
+            override fun remove(host: String, type: String, key: ByteArray) = Unit
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(host: String): Array<HostKey> = emptyArray()
+            override fun getKnownHostsRepositoryID(): String = "RouterDash pinned SSH hosts"
+        })
+
+        val config = java.util.Properties().apply {
+            put("StrictHostKeyChecking", "yes")
+            put("PreferredAuthentications", "password,keyboard-interactive")
         }
-        if (knownFingerprint == null) hostKeyPrefs.edit().putString(hostKeyId, hostKeyFingerprint).apply()
-        fingerprint = hostKeyFingerprint
+        ssh.setConfig(config)
+        ssh.setPassword(password)
+        ssh.timeout = 10000
+        try {
+            // HostKeyRepository.check runs during key exchange, before password authentication.
+            ssh.connect(10000)
+        } catch (e: Exception) {
+            ssh.disconnect()
+            val actual = observedFingerprint
+            if (knownFingerprint == null && actual != null) {
+                throw UnknownSshHostKeyException(host, port, actual)
+            }
+            if (knownFingerprint != null && actual != null && knownFingerprint != actual) {
+                throw SecurityException(
+                    "SSH host key изменился для $host:$port.\nОжидался: $knownFingerprint\nПолучен: $actual. Подключение заблокировано."
+                )
+            }
+            throw e
+        }
+
+        fingerprint = observedFingerprint ?: ssh.hostKey.getFingerPrint(jsch)
         val shell = ssh.openChannel("shell") as ChannelShell
         shell.setPtyType("xterm", 100, 30, 1000, 700)
         val shellInput = shell.inputStream
