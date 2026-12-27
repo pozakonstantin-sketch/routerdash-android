@@ -449,11 +449,15 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                                     (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
                             }
                             val initRpc = runCatching { client.call("luci", "getInitList") }
-                            val initSsh = if (initRpc.isFailure || initRpc.getOrNull() == null) {
+                            // Some rpcd builds return an empty object instead of an error when the
+                            // init-list method is unavailable. Treat that as a failed inventory and
+                            // try the read-only SSH ubus fallback, just as we do for rc.list.
+                            val initRpcValue = initRpc.getOrNull()
+                            val initSsh = if (initRpc.isFailure || initRpcValue == null || initRpcValue.length() == 0) {
                                 runCatching { sshSession?.execReadOnly("ubus call luci getInitList")?.let(::JSONObject) }.getOrNull()
                             } else null
-                            val initServices = initRpc.getOrNull() ?: initSsh
-                            if (initServices == null) {
+                            val initServices = initRpcValue?.takeIf { it.length() > 0 } ?: initSsh
+                            if (initServices == null || initServices.length() == 0) {
                                 serviceFailures += "luci.getInitList: ${initRpc.exceptionOrNull()?.message ?: "пустой ответ"}" +
                                     (if (sshSession == null) "; SSH не подключён" else "; SSH fallback не вернул данные")
                             }
