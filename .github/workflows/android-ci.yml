@@ -96,10 +96,8 @@ jobs:
   emulator-smoke-test:
     name: Android Emulator instrumentation test
     needs: build-and-static-tests
-    # TCG is required because the runner explicitly disables KVM acceleration.
-    runs-on: ubuntu-latest
-    env:
-      ANDROID_I_WANT_MY_TCG: "yes"
+    # Use a macOS runner with native hypervisor acceleration; Linux TCG boot timed out.
+    runs-on: macos-14
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -128,7 +126,6 @@ jobs:
           arch: x86_64
           profile: pixel_2
           emulator-boot-timeout: 600
-          disable-linux-hw-accel: true
           disable-animations: true
           script: |
             for attempt in 1 2 3; do
