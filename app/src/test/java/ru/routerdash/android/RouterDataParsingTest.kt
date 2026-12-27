@@ -7,6 +7,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RouterDataParsingTest {
+    @Test fun parsesLogreadSyslogPrioritiesAndWeekdayTimestamp() {
+        val error = parseLogLine("Sat Dec 27 14:05:11 2026 daemon.err dnsmasq: failed to read lease")
+        assertEquals("error", error.getString("priority"))
+        assertEquals("Sat Dec 27 14:05:11 2026", error.getString("time"))
+
+        val warning = parseLogLine("Dec 27 14:06:12 daemon.warn netifd: interface retry")
+        assertEquals("warning", warning.getString("priority"))
+        assertEquals("Dec 27 14:06:12", warning.getString("time"))
+    }
+
+    @Test fun parsesNumericKernelLogPriority() {
+        assertEquals("error", parseLogLine("<3>kernel: denied access").getString("priority"))
+        assertEquals("warning", parseLogLine("<4>kernel: retrying").getString("priority"))
+        assertEquals("info", parseLogLine("<6>kernel: ready").getString("priority"))
+    }
+
     @Test fun parsesKernelLoadAverageWithoutFixedPointConversion() {
         assertEquals("0.55 / 0.33 / 0.44", parseLoadAverage("0.55 0.33 0.44 1/120 1234"))
     }
