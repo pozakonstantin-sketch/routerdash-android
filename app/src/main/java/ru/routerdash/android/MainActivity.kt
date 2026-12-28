@@ -528,13 +528,13 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             // Pass explicit numeric /proc paths to awk: no shell or wildcard expansion
                             // is used through the read-only file.exec RPC.
                             val procStatusAwk = """FNR == 1 {
-    if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name
+    if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name
     pid = ""; rss = ""; name = ""
 }
 /^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
 /^Pid:/ { pid=$2 }
 /^VmRSS:/ { rss=$2 }
-END { if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name }"""
+END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }"""
                             val procStatusArgs = listOf(procStatusAwk) + processIds.map { "/proc/$it/status" }
                             val procStatusRpc = if (processIds.isNotEmpty()) runCatching {
                                 client.execReadOnly("awk", procStatusArgs)
