@@ -524,7 +524,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             // Read each /proc/<pid>/status as a read-only fallback for resident memory.
                             val processIds = extractProcessIds(psText).ifEmpty {
                                 extractTopProcessRows(topText).mapNotNull { it.trim().split(Regex("\\s+")).firstOrNull() }
-                            }.distinct()
+                            }.distinct().take(512)
                             // Pass explicit numeric /proc paths to awk: no shell or wildcard expansion
                             // is used through the read-only file.exec RPC.
                             val procStatusAwk = """FNR == 1 {
