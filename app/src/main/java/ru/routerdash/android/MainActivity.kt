@@ -2919,13 +2919,13 @@ internal class SshTerminal(private val context: android.content.Context) {
         }
         if (processIds.isEmpty()) return ""
         val awk = """FNR == 1 {
-    if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name
+    if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name
     pid = ""; rss = ""; name = ""
 }
 /^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
 /^Pid:/ { pid=$2 }
 /^VmRSS:/ { rss=$2 }
-END { if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name }"""
+END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }"""
         val command = "awk '" + awk + "' " + processIds.distinct().joinToString(" ") { "/proc/$it/status" }
         return executeReadOnlyCommand(command)
     }
