@@ -524,13 +524,13 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             // Read each /proc/<pid>/status as a read-only fallback for resident memory.
                             val procStatusScript = """awk '
     FNR == 1 {
-        if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name
+        if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name
         pid = ""; rss = ""; name = ""
     }
     /^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
     /^Pid:/ { pid=$2 }
     /^VmRSS:/ { rss=$2 }
-    END { if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name }
+    END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }
 ' /proc/[0-9]*/status"""
                             val procStatusRpc = runCatching {
                                 client.execReadOnly("sh", listOf("-c", procStatusScript))
