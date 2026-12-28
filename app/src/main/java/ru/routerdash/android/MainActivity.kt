@@ -540,7 +540,7 @@ END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }"""
                                 client.execReadOnly("awk", procStatusArgs)
                             }.getOrNull() else null
                             val procStatusSsh = if (procStatusRpc.isNullOrBlank() && processIds.isNotEmpty()) {
-                                runCatching { sshSession?.execReadOnly("awk '" + procStatusAwk + "' " + processIds.joinToString(" ") { "/proc/$it/status" }) }.getOrNull()
+                                runCatching { sshSession?.execProcessStatusReadOnly(processIds.take(512)) }.getOrNull()
                             } else null
                             val procStatusText = procStatusRpc?.takeIf { it.isNotBlank() }
                                 ?: procStatusSsh?.takeIf { it.isNotBlank() }.orEmpty()
@@ -2324,7 +2324,7 @@ private fun ProcessesScreen(output: String?, onRefresh: () -> Unit) {
                 }
             }
             Text(
-                "Метрики CPU берутся из top, объём памяти RSS — из ps; строки объединяются по PID.",
+                "CPU берётся из top, RSS — из ps или /proc/PID/status; данные объединяются по PID.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -2908,6 +2908,29 @@ internal class SshTerminal(private val context: android.content.Context) {
             "cat /sys/class/thermal/thermal_zone0/temp", "cat /sys/class/hwmon/hwmon0/temp1_input",
             "ip -o addr", "ip route", "tailscale status", "tailscale ip -4", "wg show", "sing-box version")
         require(command in allowed) { "Команда не входит в список разрешённых диагностических операций." }
+        return executeReadOnlyCommand(command)
+    }
+
+    /** Reads VmRSS for validated numeric PIDs; no caller-supplied shell fragments are accepted. */
+    @Synchronized
+    fun execProcessStatusReadOnly(processIds: List<String>): String {
+        require(processIds.size <= 512 && processIds.all { it.matches(Regex("[0-9]{1,10}")) }) {
+            "Некорректный список PID для чтения /proc."
+        }
+        if (processIds.isEmpty()) return ""
+        val awk = """FNR == 1 {
+    if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name
+    pid = ""; rss = ""; name = ""
+}
+/^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
+/^Pid:/ { pid=$2 }
+/^VmRSS:/ { rss=$2 }
+END { if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name }"""
+        val command = "awk '" + awk + "' " + processIds.distinct().joinToString(" ") { "/proc/$it/status" }
+        return executeReadOnlyCommand(command)
+    }
+
+    private fun executeReadOnlyCommand(command: String): String {
         val active = session ?: throw IllegalStateException("SSH-сессия не открыта.")
         check(active.isConnected) { "SSH-соединение потеряно. Подключись заново." }
         val channel = active.openChannel("exec") as ChannelExec
