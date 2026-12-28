@@ -520,7 +520,25 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             val psSsh = if (psRpc.isNullOrBlank()) runCatching { sshSession?.execReadOnly("ps -o pid,comm,rss") }.getOrNull() else null
                             val psText = psRpc?.takeIf { it.isNotBlank() } ?: psSsh?.takeIf { it.isNotBlank() }
                                 ?: "Не удалось получить список процессов ps."
-                            val processOutput = topText + "\n--ROUTERDASH-PS--\n" + psText
+                            // BusyBox ps builds often omit RSS even when the process list is available.
+                            // Read each /proc/<pid>/status as a read-only fallback for resident memory.
+                            val procStatusScript = """for f in /proc/[0-9]*/status; do
+    [ -r "$f" ] || continue
+    awk '/^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
+         /^Pid:/ { pid=$2 }
+         /^VmRSS:/ { rss=$2 }
+         END { if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name }' "$f"
+done"""
+                            val procStatusRpc = runCatching {
+                                client.execReadOnly("sh", listOf("-c", procStatusScript))
+                            }.getOrNull()
+                            val procStatusSsh = if (procStatusRpc.isNullOrBlank()) {
+                                runCatching { sshSession?.execReadOnly(procStatusScript) }.getOrNull()
+                            } else null
+                            val procStatusText = procStatusRpc?.takeIf { it.isNotBlank() }
+                                ?: procStatusSsh?.takeIf { it.isNotBlank() }.orEmpty()
+                            val processOutput = topText + "\n--ROUTERDASH-PS--\n" + psText +
+                                "\n--ROUTERDASH-PROC--\nPID RSS NAME\\n" + procStatusText
                             val serviceDiagnostics = buildList {
                                 if (initNames.isEmpty() && sshInitNames.isEmpty()) add("Полный список /etc/init.d недоступен через LuCI RPC. Подключи SSH в разделе «SSH-терминал», чтобы получить полный инвентарь без изменения ACL.")
                                 if (serviceNames.size < 10) add("Получено только ${serviceNames.size} имён служб; ожидается полный системный список.")
