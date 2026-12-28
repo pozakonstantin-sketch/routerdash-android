@@ -527,7 +527,7 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
     awk '/^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
          /^Pid:/ { pid=$2 }
          /^VmRSS:/ { rss=$2 }
-         END { if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name }' "$f"
+         END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }' "$f"
 done"""
                             val procStatusRpc = runCatching {
                                 client.execReadOnly("sh", listOf("-c", procStatusScript))
@@ -538,7 +538,7 @@ done"""
                             val procStatusText = procStatusRpc?.takeIf { it.isNotBlank() }
                                 ?: procStatusSsh?.takeIf { it.isNotBlank() }.orEmpty()
                             val processOutput = topText + "\n--ROUTERDASH-PS--\n" + psText +
-                                "\n--ROUTERDASH-PROC--\nPID RSS NAME\\n" + procStatusText
+                                "\n--ROUTERDASH-PROC--\nPID RSS NAME\n" + procStatusText
                             val serviceDiagnostics = buildList {
                                 if (initNames.isEmpty() && sshInitNames.isEmpty()) add("Полный список /etc/init.d недоступен через LuCI RPC. Подключи SSH в разделе «SSH-терминал», чтобы получить полный инвентарь без изменения ACL.")
                                 if (serviceNames.size < 10) add("Получено только ${serviceNames.size} имён служб; ожидается полный системный список.")
@@ -2245,9 +2245,26 @@ private fun parsePsProcessMemory(ps: String): List<ProcessMetric> {
     }
 }
 
+private fun parseProcStatusMemory(output: String): List<ProcessMetric> {
+    val lines = output.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && "RSS" in columns && "NAME" in columns
+    }
+    if (headerIndex < 0) return emptyList()
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        val fields = line.trim().split(Regex("\\s+"))
+        if (fields.size < 3) return@mapNotNull null
+        val pid = fields.first().takeIf { it.all(Char::isDigit) } ?: return@mapNotNull null
+        val memory = parseMemoryKilobytes(fields[1]) ?: return@mapNotNull null
+        ProcessMetric(pid, fields.drop(2).joinToString(" ").ifBlank { "неизвестно" }, memoryKb = memory)
+    }
+}
+
 internal fun parseProcessMetrics(output: String?): List<ProcessMetric> {
     if (output.isNullOrBlank()) return emptyList()
-    val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
+    val procSections = output.split("\n--ROUTERDASH-PROC--\n", limit = 2)
+    val sections = procSections.first().split("\n--ROUTERDASH-PS--\n", limit = 2)
     val merged = linkedMapOf<String, ProcessMetric>()
     parseTopProcessMetrics(sections.first()).forEach { merged[it.pid] = it }
     sections.getOrNull(1)?.let(::parsePsProcessMemory)?.forEach { ps ->
@@ -2255,6 +2272,13 @@ internal fun parseProcessMetrics(output: String?): List<ProcessMetric> {
         merged[ps.pid] = if (top == null) ps else top.copy(
             name = top.name.ifBlank { ps.name },
             memoryKb = ps.memoryKb ?: top.memoryKb
+        )
+    }
+    procSections.getOrNull(1)?.let(::parseProcStatusMemory)?.forEach { proc ->
+        val existing = merged[proc.pid]
+        merged[proc.pid] = if (existing == null) proc else existing.copy(
+            name = existing.name.ifBlank { proc.name },
+            memoryKb = proc.memoryKb ?: existing.memoryKb
         )
     }
     return merged.values.sortedWith(
