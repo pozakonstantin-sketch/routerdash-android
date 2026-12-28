@@ -522,21 +522,25 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                                 ?: "Не удалось получить список процессов ps."
                             // BusyBox ps builds often omit RSS even when the process list is available.
                             // Read each /proc/<pid>/status as a read-only fallback for resident memory.
-                            val procStatusScript = """awk '
-    FNR == 1 {
-        if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name
-        pid = ""; rss = ""; name = ""
-    }
-    /^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
-    /^Pid:/ { pid=$2 }
-    /^VmRSS:/ { rss=$2 }
-    END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }
-' /proc/[0-9]*/status"""
-                            val procStatusRpc = runCatching {
-                                client.execReadOnly("sh", listOf("-c", procStatusScript))
-                            }.getOrNull()
-                            val procStatusSsh = if (procStatusRpc.isNullOrBlank()) {
-                                runCatching { sshSession?.execReadOnly(procStatusScript) }.getOrNull()
+                            val processIds = extractProcessIds(psText).ifEmpty {
+                                extractTopProcessRows(topText).mapNotNull { it.trim().split(Regex("\\s+")).firstOrNull() }
+                            }.distinct()
+                            // Pass explicit numeric /proc paths to awk: no shell or wildcard expansion
+                            // is used through the read-only file.exec RPC.
+                            val procStatusAwk = """FNR == 1 {
+    if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name
+    pid = ""; rss = ""; name = ""
+}
+/^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
+/^Pid:/ { pid=$2 }
+/^VmRSS:/ { rss=$2 }
+END { if (pid != "" && rss != "") printf "%s %s %s\\n", pid, rss, name }"""
+                            val procStatusArgs = listOf(procStatusAwk) + processIds.map { "/proc/$it/status" }
+                            val procStatusRpc = if (processIds.isNotEmpty()) runCatching {
+                                client.execReadOnly("awk", procStatusArgs)
+                            }.getOrNull() else null
+                            val procStatusSsh = if (procStatusRpc.isNullOrBlank() && processIds.isNotEmpty()) {
+                                runCatching { sshSession?.execReadOnly("awk '" + procStatusAwk + "' " + processIds.joinToString(" ") { "/proc/$it/status" }) }.getOrNull()
                             } else null
                             val procStatusText = procStatusRpc?.takeIf { it.isNotBlank() }
                                 ?: procStatusSsh?.takeIf { it.isNotBlank() }.orEmpty()
@@ -2242,6 +2246,20 @@ private fun parseProcStatusMemory(output: String): List<ProcessMetric> {
         val memory = parseMemoryKilobytes(fields[1]) ?: return@mapNotNull null
         ProcessMetric(pid, fields.drop(2).joinToString(" ").ifBlank { "неизвестно" }, memoryKb = memory)
     }
+}
+
+internal fun extractProcessIds(output: String?): List<String> {
+    if (output.isNullOrBlank()) return emptyList()
+    val lines = output.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        "PID" in line.trim().uppercase().split(Regex("\\s+"))
+    }
+    if (headerIndex < 0) return emptyList()
+    val pidIndex = lines[headerIndex].trim().uppercase().split(Regex("\\s+")).indexOf("PID")
+    if (pidIndex < 0) return emptyList()
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        line.trim().split(Regex("\\s+")).getOrNull(pidIndex)?.takeIf { it.all(Char::isDigit) }
+    }.distinct()
 }
 
 internal fun parseProcessMetrics(output: String?): List<ProcessMetric> {
