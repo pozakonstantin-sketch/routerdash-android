@@ -520,7 +520,32 @@ private fun RouterDashApp(biometricUnlockSignal: Int, pickedSyncFolderUri: Strin
                             val psSsh = if (psRpc.isNullOrBlank()) runCatching { sshSession?.execReadOnly("ps -o pid,comm,rss") }.getOrNull() else null
                             val psText = psRpc?.takeIf { it.isNotBlank() } ?: psSsh?.takeIf { it.isNotBlank() }
                                 ?: "Не удалось получить список процессов ps."
-                            val processOutput = topText + "\n--ROUTERDASH-PS--\n" + psText
+                            // BusyBox ps builds often omit RSS even when the process list is available.
+                            // Read each /proc/<pid>/status as a read-only fallback for resident memory.
+                            val processIds = extractProcessIds(psText).ifEmpty {
+                                extractTopProcessRows(topText).mapNotNull { it.trim().split(Regex("\\s+")).firstOrNull() }
+                            }.distinct().take(512)
+                            // Pass explicit numeric /proc paths to awk: no shell or wildcard expansion
+                            // is used through the read-only file.exec RPC.
+                            val procStatusAwk = """FNR == 1 {
+    if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name
+    pid = ""; rss = ""; name = ""
+}
+/^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
+/^Pid:/ { pid=$2 }
+/^VmRSS:/ { rss=$2 }
+END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }"""
+                            val procStatusArgs = listOf(procStatusAwk) + processIds.map { "/proc/$it/status" }
+                            val procStatusRpc = if (processIds.isNotEmpty()) runCatching {
+                                client.execReadOnly("awk", procStatusArgs)
+                            }.getOrNull() else null
+                            val procStatusSsh = if (procStatusRpc.isNullOrBlank() && processIds.isNotEmpty()) {
+                                runCatching { sshSession?.execProcessStatusReadOnly(processIds.take(512)) }.getOrNull()
+                            } else null
+                            val procStatusText = procStatusRpc?.takeIf { it.isNotBlank() }
+                                ?: procStatusSsh?.takeIf { it.isNotBlank() }.orEmpty()
+                            val processOutput = topText + "\n--ROUTERDASH-PS--\n" + psText +
+                                "\n--ROUTERDASH-PROC--\nPID RSS NAME\n" + procStatusText
                             val serviceDiagnostics = buildList {
                                 if (initNames.isEmpty() && sshInitNames.isEmpty()) add("Полный список /etc/init.d недоступен через LuCI RPC. Подключи SSH в разделе «SSH-терминал», чтобы получить полный инвентарь без изменения ACL.")
                                 if (serviceNames.size < 10) add("Получено только ${serviceNames.size} имён служб; ожидается полный системный список.")
@@ -1848,34 +1873,14 @@ private fun serviceDescription(name: String): String {
 
 internal fun processUsage(output: String?, service: String): Pair<String, String>? {
     if (output.isNullOrBlank()) return null
-    val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
-    val topLines = sections.first().lines()
-    val header = topLines.firstOrNull { it.contains("PID") && (it.contains("%CPU") || it.contains("CPU%")) }
-    var cpuValue = "—"
-    if (header != null) {
-        val columns = header.trim().split(Regex("\\s+"))
-        val cpuIndex = columns.indexOfFirst { it.equals("%CPU", true) || it.equals("CPU%", true) }
-        val row = topLines.dropWhile { it != header }.drop(1)
-            .firstOrNull { it.contains(service, true) }
-        if (cpuIndex >= 0 && row != null) cpuValue = row.trim().split(Regex("\\s+")).getOrNull(cpuIndex) ?: "—"
-    }
-    var rssKb = 0L
-    if (sections.size > 1) {
-        val psLines = sections[1].lines()
-        val psHeader = psLines.firstOrNull { it.contains("PID", true) && it.contains("RSS", true) }
-        if (psHeader != null) {
-            val columns = psHeader.trim().split(Regex("\\s+"))
-            val rssIndex = columns.indexOfFirst { it.equals("RSS", true) }
-            psLines.dropWhile { it != psHeader }.drop(1).forEach { row ->
-                val fields = row.trim().split(Regex("\\s+"))
-                val processName = fields.drop(1).dropLast(1).joinToString(" ")
-                if (processName.contains(service, true)) {
-                    rssKb += fields.getOrNull(rssIndex)?.toLongOrNull() ?: 0L
-                }
-            }
-        }
-    }
-    val memoryValue = if (rssKb > 0L) formatBytes(rssKb * 1024L) else "Нет данных"
+    val matching = parseProcessMetrics(output).filter { it.name.contains(service, ignoreCase = true) }
+    if (matching.isEmpty()) return null
+    val cpuValues = matching.mapNotNull { it.cpuPercent }
+    val cpuValue = cpuValues.takeIf { it.isNotEmpty() }?.sum()?.let {
+        String.format(java.util.Locale.US, "%.1f", it)
+    } ?: "—"
+    val memoryKb = matching.mapNotNull { it.memoryKb }.takeIf { it.isNotEmpty() }?.sum()
+    val memoryValue = memoryKb?.let { formatBytes(it * 1024L) } ?: "Нет данных"
     return cpuValue to memoryValue
 }
 private fun packageDescription(name: String): String {
@@ -2131,7 +2136,7 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, diagnostics:
                 InfoLine("Автозапуск", if (!service.has("enabled")) "Нет данных" else if (service.optBoolean("enabled")) "Включён" else "Выключен")
                 Text(serviceDescription(name), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val usage = processUsage(processes, name)
-                InfoLine("CPU процесса", usage?.first?.let { "$it%" } ?: "Нет данных")
+                InfoLine("CPU процесса", usage?.first?.takeIf { it != "—" }?.let { "$it%" } ?: "Нет данных")
                 InfoLine("ОЗУ процесса (RSS)", usage?.second ?: "Нет данных")
                 if (hasRuntimeState) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2227,9 +2232,40 @@ private fun parsePsProcessMemory(ps: String): List<ProcessMetric> {
     }
 }
 
+private fun parseProcStatusMemory(output: String): List<ProcessMetric> {
+    val lines = output.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        val columns = line.trim().uppercase().split(Regex("\\s+"))
+        "PID" in columns && "RSS" in columns && "NAME" in columns
+    }
+    if (headerIndex < 0) return emptyList()
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        val fields = line.trim().split(Regex("\\s+"))
+        if (fields.size < 3) return@mapNotNull null
+        val pid = fields.first().takeIf { it.all(Char::isDigit) } ?: return@mapNotNull null
+        val memory = parseMemoryKilobytes(fields[1]) ?: return@mapNotNull null
+        ProcessMetric(pid, fields.drop(2).joinToString(" ").ifBlank { "неизвестно" }, memoryKb = memory)
+    }
+}
+
+internal fun extractProcessIds(output: String?): List<String> {
+    if (output.isNullOrBlank()) return emptyList()
+    val lines = output.lines()
+    val headerIndex = lines.indexOfFirst { line ->
+        "PID" in line.trim().uppercase().split(Regex("\\s+"))
+    }
+    if (headerIndex < 0) return emptyList()
+    val pidIndex = lines[headerIndex].trim().uppercase().split(Regex("\\s+")).indexOf("PID")
+    if (pidIndex < 0) return emptyList()
+    return lines.drop(headerIndex + 1).mapNotNull { line ->
+        line.trim().split(Regex("\\s+")).getOrNull(pidIndex)?.takeIf { it.all(Char::isDigit) }
+    }.distinct()
+}
+
 internal fun parseProcessMetrics(output: String?): List<ProcessMetric> {
     if (output.isNullOrBlank()) return emptyList()
-    val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
+    val procSections = output.split("\n--ROUTERDASH-PROC--\n", limit = 2)
+    val sections = procSections.first().split("\n--ROUTERDASH-PS--\n", limit = 2)
     val merged = linkedMapOf<String, ProcessMetric>()
     parseTopProcessMetrics(sections.first()).forEach { merged[it.pid] = it }
     sections.getOrNull(1)?.let(::parsePsProcessMemory)?.forEach { ps ->
@@ -2237,6 +2273,13 @@ internal fun parseProcessMetrics(output: String?): List<ProcessMetric> {
         merged[ps.pid] = if (top == null) ps else top.copy(
             name = top.name.ifBlank { ps.name },
             memoryKb = ps.memoryKb ?: top.memoryKb
+        )
+    }
+    procSections.getOrNull(1)?.let(::parseProcStatusMemory)?.forEach { proc ->
+        val existing = merged[proc.pid]
+        merged[proc.pid] = if (existing == null) proc else existing.copy(
+            name = existing.name.ifBlank { proc.name },
+            memoryKb = proc.memoryKb ?: existing.memoryKb
         )
     }
     return merged.values.sortedWith(
@@ -2281,7 +2324,7 @@ private fun ProcessesScreen(output: String?, onRefresh: () -> Unit) {
                 }
             }
             Text(
-                "Метрики CPU берутся из top, объём памяти RSS — из ps; строки объединяются по PID.",
+                "CPU берётся из top, RSS — из ps или /proc/PID/status; данные объединяются по PID.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -2865,6 +2908,29 @@ internal class SshTerminal(private val context: android.content.Context) {
             "cat /sys/class/thermal/thermal_zone0/temp", "cat /sys/class/hwmon/hwmon0/temp1_input",
             "ip -o addr", "ip route", "tailscale status", "tailscale ip -4", "wg show", "sing-box version")
         require(command in allowed) { "Команда не входит в список разрешённых диагностических операций." }
+        return executeReadOnlyCommand(command)
+    }
+
+    /** Reads VmRSS for validated numeric PIDs; no caller-supplied shell fragments are accepted. */
+    @Synchronized
+    fun execProcessStatusReadOnly(processIds: List<String>): String {
+        require(processIds.size <= 512 && processIds.all { it.matches(Regex("[0-9]{1,10}")) }) {
+            "Некорректный список PID для чтения /proc."
+        }
+        if (processIds.isEmpty()) return ""
+        val awk = """FNR == 1 {
+    if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name
+    pid = ""; rss = ""; name = ""
+}
+/^Name:/ { name=$0; sub(/^Name:[[:space:]]*/, "", name) }
+/^Pid:/ { pid=$2 }
+/^VmRSS:/ { rss=$2 }
+END { if (pid != "" && rss != "") printf "%s %s %s\n", pid, rss, name }"""
+        val command = "awk '" + awk + "' " + processIds.distinct().joinToString(" ") { "/proc/$it/status" }
+        return executeReadOnlyCommand(command)
+    }
+
+    private fun executeReadOnlyCommand(command: String): String {
         val active = session ?: throw IllegalStateException("SSH-сессия не открыта.")
         check(active.isConnected) { "SSH-соединение потеряно. Подключись заново." }
         val channel = active.openChannel("exec") as ChannelExec

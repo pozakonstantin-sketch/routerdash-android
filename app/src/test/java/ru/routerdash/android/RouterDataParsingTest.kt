@@ -183,4 +183,54 @@ PID COMM RSS
         assertEquals(18432L, process.memoryKb)
     }
 
+    @Test fun fillsMissingProcessRssFromProcStatusWhenBusyBoxPsOmitsIt() {
+        val output = """PID USER VSZ STAT COMMAND
+3010 root 120m S tailscaled
+--ROUTERDASH-PROC--
+PID RSS NAME
+3010 18432 tailscaled
+3020 2048 dnsmasq"""
+        val processes = parseProcessMetrics(output)
+        assertEquals(2, processes.size)
+        val tailscale = processes.first { it.pid == "3010" }
+        assertEquals("tailscaled", tailscale.name)
+        assertEquals(18432L, tailscale.memoryKb)
+        val dnsmasq = processes.first { it.pid == "3020" }
+        assertEquals("dnsmasq", dnsmasq.name)
+        assertEquals(2048L, dnsmasq.memoryKb)
+        assertNull(dnsmasq.cpuPercent)
+    }
+
+    @Test fun procStatusMemoryPreservesNamesContainingSpaces() {
+        val output = """PID RSS NAME
+4100 768 process with spaces"""
+        val process = parseProcessMetrics("PID USER %CPU COMMAND\n4100 root 0.4 process with spaces\n--ROUTERDASH-PS--\nPID USER VSZ STAT COMMAND\n4100 root 10m S process\n--ROUTERDASH-PROC--\n" + output)
+            .single()
+        assertEquals("process with spaces", process.name)
+        assertEquals(768L, process.memoryKb)
+        assertEquals(0.4, process.cpuPercent!!, 0.001)
+    }
+
+    @Test fun serviceCardsUseProcStatusRssWhenPsHasNoRssColumn() {
+        val output = """PID USER %CPU COMMAND
+3010 root 0.7 /usr/sbin/tailscaled --state=/var/lib/tailscale
+--ROUTERDASH-PS--
+PID USER VSZ STAT COMMAND
+3010 root 120m S /usr/sbin/tailscaled
+--ROUTERDASH-PROC--
+PID RSS NAME
+3010 18432 tailscaled"""
+        val usage = processUsage(output, "tailscaled")
+        assertEquals("0.7", usage?.first)
+        assertEquals("18.0 МБ", usage?.second)
+    }
+
+    @Test fun extractsOnlyNumericPidsFromBusyBoxPsOutput() {
+        val ps = """PID USER VSZ STAT COMMAND
+3010 root 120m S tailscaled
+3020 root 12m S dnsmasq
+not-a-pid root 1m S ignored"""
+        assertEquals(listOf("3010", "3020"), extractProcessIds(ps))
+    }
+
 }
