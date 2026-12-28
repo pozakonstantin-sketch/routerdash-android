@@ -211,4 +211,18 @@ PID RSS NAME
         assertEquals(0.4, process.cpuPercent!!, 0.001)
     }
 
+    @Test fun serviceCardsUseProcStatusRssWhenPsHasNoRssColumn() {
+        val output = """PID USER %CPU COMMAND
+3010 root 0.7 /usr/sbin/tailscaled --state=/var/lib/tailscale
+--ROUTERDASH-PS--
+PID USER VSZ STAT COMMAND
+3010 root 120m S /usr/sbin/tailscaled
+--ROUTERDASH-PROC--
+PID RSS NAME
+3010 18432 tailscaled"""
+        val usage = processUsage(output, "tailscaled")
+        assertEquals("0.7", usage?.first)
+        assertEquals("18.0 МБ", usage?.second)
+    }
+
 }
