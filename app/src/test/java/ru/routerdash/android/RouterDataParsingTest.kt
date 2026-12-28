@@ -225,4 +225,12 @@ PID RSS NAME
         assertEquals("18.0 МБ", usage?.second)
     }
 
+    @Test fun extractsOnlyNumericPidsFromBusyBoxPsOutput() {
+        val ps = """PID USER VSZ STAT COMMAND
+3010 root 120m S tailscaled
+3020 root 12m S dnsmasq
+not-a-pid root 1m S ignored"""
+        assertEquals(listOf("3010", "3020"), extractProcessIds(ps))
+    }
+
 }
