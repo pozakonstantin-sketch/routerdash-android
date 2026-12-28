@@ -1866,34 +1866,14 @@ private fun serviceDescription(name: String): String {
 
 internal fun processUsage(output: String?, service: String): Pair<String, String>? {
     if (output.isNullOrBlank()) return null
-    val sections = output.split("\n--ROUTERDASH-PS--\n", limit = 2)
-    val topLines = sections.first().lines()
-    val header = topLines.firstOrNull { it.contains("PID") && (it.contains("%CPU") || it.contains("CPU%")) }
-    var cpuValue = "—"
-    if (header != null) {
-        val columns = header.trim().split(Regex("\\s+"))
-        val cpuIndex = columns.indexOfFirst { it.equals("%CPU", true) || it.equals("CPU%", true) }
-        val row = topLines.dropWhile { it != header }.drop(1)
-            .firstOrNull { it.contains(service, true) }
-        if (cpuIndex >= 0 && row != null) cpuValue = row.trim().split(Regex("\\s+")).getOrNull(cpuIndex) ?: "—"
-    }
-    var rssKb = 0L
-    if (sections.size > 1) {
-        val psLines = sections[1].lines()
-        val psHeader = psLines.firstOrNull { it.contains("PID", true) && it.contains("RSS", true) }
-        if (psHeader != null) {
-            val columns = psHeader.trim().split(Regex("\\s+"))
-            val rssIndex = columns.indexOfFirst { it.equals("RSS", true) }
-            psLines.dropWhile { it != psHeader }.drop(1).forEach { row ->
-                val fields = row.trim().split(Regex("\\s+"))
-                val processName = fields.drop(1).dropLast(1).joinToString(" ")
-                if (processName.contains(service, true)) {
-                    rssKb += fields.getOrNull(rssIndex)?.toLongOrNull() ?: 0L
-                }
-            }
-        }
-    }
-    val memoryValue = if (rssKb > 0L) formatBytes(rssKb * 1024L) else "Нет данных"
+    val matching = parseProcessMetrics(output).filter { it.name.contains(service, ignoreCase = true) }
+    if (matching.isEmpty()) return null
+    val cpuValues = matching.mapNotNull { it.cpuPercent }
+    val cpuValue = cpuValues.takeIf { it.isNotEmpty() }?.sum()?.let {
+        String.format(java.util.Locale.US, "%.1f", it)
+    } ?: "—"
+    val memoryKb = matching.mapNotNull { it.memoryKb }.takeIf { it.isNotEmpty() }?.sum()
+    val memoryValue = memoryKb?.let { formatBytes(it * 1024L) } ?: "Нет данных"
     return cpuValue to memoryValue
 }
 private fun packageDescription(name: String): String {
@@ -2149,7 +2129,7 @@ private fun ServicesScreen(result: JSONObject?, processes: String?, diagnostics:
                 InfoLine("Автозапуск", if (!service.has("enabled")) "Нет данных" else if (service.optBoolean("enabled")) "Включён" else "Выключен")
                 Text(serviceDescription(name), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val usage = processUsage(processes, name)
-                InfoLine("CPU процесса", usage?.first?.let { "$it%" } ?: "Нет данных")
+                InfoLine("CPU процесса", usage?.first?.takeIf { it != "—" }?.let { "$it%" } ?: "Нет данных")
                 InfoLine("ОЗУ процесса (RSS)", usage?.second ?: "Нет данных")
                 if (hasRuntimeState) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
