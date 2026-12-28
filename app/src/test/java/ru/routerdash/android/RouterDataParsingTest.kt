@@ -183,4 +183,32 @@ PID COMM RSS
         assertEquals(18432L, process.memoryKb)
     }
 
+    @Test fun fillsMissingProcessRssFromProcStatusWhenBusyBoxPsOmitsIt() {
+        val output = """PID USER VSZ STAT COMMAND
+3010 root 120m S tailscaled
+--ROUTERDASH-PROC--
+PID RSS NAME
+3010 18432 tailscaled
+3020 2048 dnsmasq"""
+        val processes = parseProcessMetrics(output)
+        assertEquals(2, processes.size)
+        val tailscale = processes.first { it.pid == "3010" }
+        assertEquals("tailscaled", tailscale.name)
+        assertEquals(18432L, tailscale.memoryKb)
+        val dnsmasq = processes.first { it.pid == "3020" }
+        assertEquals("dnsmasq", dnsmasq.name)
+        assertEquals(2048L, dnsmasq.memoryKb)
+        assertNull(dnsmasq.cpuPercent)
+    }
+
+    @Test fun procStatusMemoryPreservesNamesContainingSpaces() {
+        val output = """PID RSS NAME
+4100 768 process with spaces"""
+        val process = parseProcessMetrics("PID USER %CPU COMMAND\n4100 root 0.4 process with spaces\n--ROUTERDASH-PS--\nPID USER VSZ STAT COMMAND\n4100 root 10m S process\n--ROUTERDASH-PROC--\n" + output)
+            .single()
+        assertEquals("process with spaces", process.name)
+        assertEquals(768L, process.memoryKb)
+        assertEquals(0.4, process.cpuPercent!!, 0.001)
+    }
+
 }
